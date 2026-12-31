@@ -104,11 +104,15 @@ final class GitHubSync {
             if (directory.isEmpty() || config.token.isEmpty()) {
                 throw new IllegalArgumentException("请先选择本地目录，并填写 GitHub 访问令牌");
             }
+            GitHubSync api = new GitHubSync(config);
+            JSONObject repository = api.get("");
+            if (!"private".equals(repository.optString("visibility"))) {
+                throw new IOException("训练记录只可同步到私有 GitHub 仓库，请更改同步设置");
+            }
+            String branch = config.branch.isEmpty()
+                ? repository.getString("default_branch") : config.branch;
             Library library = new Library(context, Uri.parse(directory));
             Library.Scan scan = library.scan();
-            GitHubSync api = new GitHubSync(config);
-            String branch = config.branch.isEmpty()
-                ? api.get("").getString("default_branch") : config.branch;
             String ref = "/git/ref/heads/" + encodePath(branch);
             String key = BASELINE + directory + "|" + config.repository + "|" + branch + "|" + config.folder;
             JSONObject baseline = new JSONObject(prefs.getString(key, "{}"));

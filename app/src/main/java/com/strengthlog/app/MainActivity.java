@@ -634,7 +634,6 @@ public final class MainActivity extends Activity {
         if (last != null && !last.sets.isEmpty()) {
             Training.Set previous = last.sets.get(0);
             initial.mode = previous.mode == Training.Mode.UNKNOWN ? Training.Mode.BODY : previous.mode;
-            initial.scope = previous.scope == Training.Scope.UNKNOWN ? Training.Scope.TOTAL : previous.scope;
         } else if (item.name.contains("自重") || item.name.equals("引体向上") || item.name.endsWith("俯卧撑")) {
             initial.mode = Training.Mode.BODY;
         }
@@ -673,19 +672,22 @@ public final class MainActivity extends Activity {
             ui.add(card, setRow(movement, movement.sets.get(i), i + 1), 8);
         }
 
+        Training.Set lastSet = movement.sets.isEmpty() ? null : movement.sets.get(movement.sets.size() - 1);
         LinearLayout actions = ui.row();
         ui.weight(actions, secondary("+ 加一组", () -> {
-            Training.Set next = movement.sets.isEmpty()
-                ? new Training.Set() : movement.sets.get(movement.sets.size() - 1).copy();
+            Training.Set next = lastSet == null ? new Training.Set() : lastSet.copy();
+            if (next.scope != Training.Scope.TOTAL) {
+                next.scope = Training.Scope.TOTAL;
+                next.kg = "";
+            }
             next.reps = "";
             next.inheritedKg = true;
             movement.sets.add(next);
             focusSet = next;
             refreshEditor();
         }), 0);
-        if (!movement.sets.isEmpty()) {
+        if (lastSet != null && lastSet.scope == Training.Scope.TOTAL) {
             ui.weight(actions, secondary("复制上一组", () -> {
-                Training.Set lastSet = movement.sets.get(movement.sets.size() - 1);
                 if (lastSet.reps.trim().isEmpty()) {
                     message("请先填写上一组的次数");
                     return;
@@ -719,8 +721,9 @@ public final class MainActivity extends Activity {
         LinearLayout values = ui.row();
         ui.padding(values, 24, 0, 0, 0);
         if (set.mode.weighted) {
-            EditText kg = ui.field("重量 kg", set.kg, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, false);
-            kg.setContentDescription("第 " + index + " 组重量 kg");
+            String label = set.scope == Training.Scope.TOTAL ? "总重量 kg" : "重量 kg";
+            EditText kg = ui.field(label, set.kg, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, false);
+            kg.setContentDescription("第 " + index + " 组" + label);
             Ui.watch(kg, value -> {
                 set.kg = value.replace(',', '.');
                 set.inheritedKg = false;
@@ -749,18 +752,21 @@ public final class MainActivity extends Activity {
         dialog().setTitle("重量类型").setSingleChoiceItems(labels, modes.indexOf(set.mode), (d, i) -> {
             d.dismiss();
             Training.Mode mode = modes.get(i);
-            if (!mode.weighted) {
+            if (!mode.weighted || set.scope == Training.Scope.TOTAL) {
                 set.mode = mode;
-                set.kg = "";
+                if (!mode.weighted) {
+                    set.kg = "";
+                    set.scope = Training.Scope.TOTAL;
+                }
                 refreshEditor();
             } else {
-                List<Training.Scope> scopes = new ArrayList<>(java.util.Arrays.asList(Training.Scope.TOTAL, Training.Scope.SINGLE));
-                if (set.scope == Training.Scope.UNKNOWN) scopes.add(Training.Scope.UNKNOWN);
-                String[] names = scopes.stream().map(scope -> scope.label).toArray(String[]::new);
-                dialog().setTitle("重量口径").setSingleChoiceItems(names, scopes.indexOf(set.scope), (scopeDialog, j) -> {
+                String[] scopes = {"按总重重新填写", "保留原口径（" + set.scope.label + "）"};
+                dialog().setTitle("重量口径").setItems(scopes, (scopeDialog, j) -> {
                     set.mode = mode;
-                    set.scope = scopes.get(j);
-                    scopeDialog.dismiss();
+                    if (j == 0) {
+                        set.scope = Training.Scope.TOTAL;
+                        set.kg = "";
+                    }
                     refreshEditor();
                 }).setNegativeButton("取消", null).show();
             }
@@ -870,7 +876,7 @@ public final class MainActivity extends Activity {
             Library library = new Library(this, tree);
             library.save(snapshot, output, current.original);
             String warning = "";
-            if (current.original != null && !current.original.workout.date.equals(snapshot.date)) {
+            if (current.original != null && !current.original.filename.equals(snapshot.filename())) {
                 try {
                     GitHubSync.recordDeletion(this, tree, current.original);
                 } catch (Exception ex) {
@@ -1271,7 +1277,7 @@ public final class MainActivity extends Activity {
         auto.setMinHeight(ui.dp(48));
         auto.setChecked(state.prefs.getBoolean("github_auto", false));
         ui.add(panel, auto, 4);
-        ui.add(panel, ui.text("请为目标仓库授予 Contents 读写权限。", 13, ui.secondary, false), 3);
+        ui.add(panel, ui.text("训练记录只可同步到私有仓库。请授予 Contents 读写权限。", 13, ui.secondary, false), 3);
         ScrollView container = new ScrollView(this);
         container.addView(panel);
         AlertDialog builder = dialog().setTitle("配置 GitHub").setView(container)
@@ -1404,7 +1410,11 @@ public final class MainActivity extends Activity {
         work(() -> {
             Library library = new Library(this, tree);
             Set<UUID> existing = new HashSet<>();
-            for (Library.Entry entry : library.scan().entries) existing.add(entry.workout.id);
+            Set<LocalDate> dates = new HashSet<>();
+            for (Library.Entry entry : library.scan().entries) {
+                existing.add(entry.workout.id);
+                dates.add(entry.workout.date);
+            }
             List<String> problems = new ArrayList<>();
             int imported = 0;
             int skipped = 0;
@@ -1430,8 +1440,10 @@ public final class MainActivity extends Activity {
                         continue;
                     }
                     try {
-                        library.save(workout, Markdown.write(workout), null);
+                        if (dates.contains(workout.date)) throw new IOException("当天已有训练记录，已保留原文件");
+                        library.saveImported(workout, Markdown.write(workout));
                         existing.add(workout.id);
+                        dates.add(workout.date);
                         imported++;
                     } catch (Exception ex) {
                         problems.add(filename + " " + workout.date + "：" + errorMessage(ex));

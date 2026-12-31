@@ -89,7 +89,6 @@ final class LegacyNotes {
                 for (String reps : match.group(2).split("\\s*[+＋]\\s*")) {
                     Training.Set set = new Training.Set();
                     set.mode = mode;
-                    set.scope = Training.Scope.UNKNOWN;
                     set.kg = kg;
                     set.reps = reps;
                     set.normalizedKg();

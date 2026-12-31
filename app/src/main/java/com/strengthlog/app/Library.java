@@ -88,9 +88,25 @@ final class Library {
 
     void save(Training.Workout workout, String text, Entry original) throws IOException {
         synchronized (Library.class) {
+            for (Entry entry : scan().entries) {
+                if (entry.workout.date.equals(workout.date)
+                    && (original == null || !entry.filename.equals(original.filename))
+                    && !(entry.filename.equals(workout.filename()) && entry.text.equals(text))) {
+                    throw new IOException(workout.date + " 已有训练记录，请在历史中编辑当天记录或选择其他日期");
+                }
+            }
+            writeWorkout(workout.filename(), text, original);
+        }
+    }
+
+    // Batch import checks dates against its initial scan and each successful write.
+    void saveImported(Training.Workout workout, String text) throws IOException {
+        writeWorkout(workout.filename(), text, null);
+    }
+
+    private void writeWorkout(String filename, String text, Entry original) throws IOException {
+        synchronized (Library.class) {
             Map<String, Uri> files = recover();
-            String filename = original != null && original.workout.date.equals(workout.date)
-                ? original.filename : workout.filename();
             Uri source = original == null ? null : files.get(original.filename);
             Uri destination = files.get(filename);
             if (destination != null && (source == null || filename.equals(original.filename))

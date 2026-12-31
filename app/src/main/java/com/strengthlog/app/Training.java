@@ -159,7 +159,7 @@ final class Training {
         }
 
         String filename() {
-            return date + "_" + id + ".md";
+            return date + ".md";
         }
 
         JSONObject json() throws JSONException {
