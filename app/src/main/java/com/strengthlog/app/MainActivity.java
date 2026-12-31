@@ -31,11 +31,9 @@ import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -505,10 +503,10 @@ public final class MainActivity extends Activity {
             });
             return;
         }
-        Training.Workout workout = new Training.Workout(UUID.randomUUID(), LocalDate.now());
+        Training.Workout workout = new Training.Workout(LocalDate.now());
         if (template != null) {
             workout.category = template.category;
-            for (String name : template.exercises) workout.movements.add(newMovement(name, workout.id));
+            for (String name : template.exercises) workout.movements.add(newMovement(name, workout.date));
         }
         editorReturn = page;
         cleanHistoryView = false;
@@ -528,7 +526,8 @@ public final class MainActivity extends Activity {
     }
 
     private void openRecord(Library.Entry entry) {
-        if (draft != null && draft.workout.id.equals(entry.workout.id)) {
+        if (draft != null && draft.original != null && draft.original.filename.equals(entry.filename)
+            && draft.directory.equals(state.tree().toString())) {
             editorReturn = page;
             show(Page.EDITOR);
             return;
@@ -592,7 +591,7 @@ public final class MainActivity extends Activity {
                 message("这个动作已在本次训练中，可以继续添加训练组");
                 return;
             }
-            Training.Movement movement = newMovement(exercise, workout.id);
+            Training.Movement movement = newMovement(exercise, workout.date);
             workout.movements.add(movement);
             refreshEditor();
         })), 108);
@@ -620,9 +619,9 @@ public final class MainActivity extends Activity {
         ui.weight(actions, primary("保存训练", this::saveWorkout), 8);
     }
 
-    private Training.Movement newMovement(String name, UUID current) {
+    private Training.Movement newMovement(String name, LocalDate date) {
         Training.Movement movement = new Training.Movement(name);
-        Training.Movement last = previous(name, current);
+        Training.Movement last = previous(name, date);
         Training.Set initial = new Training.Set();
         if (last != null && !last.sets.isEmpty()) {
             Training.Set previous = last.sets.get(0);
@@ -646,7 +645,7 @@ public final class MainActivity extends Activity {
         ui.width(title, delete, 56);
         ui.add(card, title, 0);
 
-        Training.Movement last = previous(movement.name, workout.id);
+        Training.Movement last = previous(movement.name, workout.date);
         if (last != null && !last.sets.isEmpty()) {
             List<String> summary = new ArrayList<>();
             for (Training.Set set : last.sets) {
@@ -744,10 +743,10 @@ public final class MainActivity extends Activity {
         }).setNegativeButton("取消", null).show();
     }
 
-    private Training.Movement previous(String name, UUID current) {
+    private Training.Movement previous(String name, LocalDate date) {
         for (Library.Entry entry : scan.entries) {
-            if (entry.workout.id.equals(current)) continue;
-            if (draft != null && entry.workout.date.isAfter(draft.workout.date)) continue;
+            if (!entry.workout.date.isBefore(date)) continue;
+            if (draft != null && draft.original != null && draft.original.filename.equals(entry.filename)) continue;
             for (Training.Movement movement : entry.workout.movements) {
                 if (movement.name.equals(name) && !movement.sets.isEmpty()) return movement;
             }
@@ -851,7 +850,7 @@ public final class MainActivity extends Activity {
                 try {
                     GitHubSync.recordDeletion(this, tree, current.original);
                 } catch (Exception ex) {
-                    warning = "已保存，旧文件同步状态未更新：" + errorMessage(ex);
+                    warning = "已保存，原日期文件的同步状态未更新：" + errorMessage(ex);
                 }
             }
             try {
@@ -1374,11 +1373,9 @@ public final class MainActivity extends Activity {
         message("正在导入 Markdown…");
         work(() -> {
             Library library = new Library(this, tree);
-            Set<UUID> existing = new HashSet<>();
-            Set<LocalDate> dates = new HashSet<>();
+            Map<LocalDate, Training.Workout> existing = new HashMap<>();
             for (Library.Entry entry : library.scan().entries) {
-                existing.add(entry.workout.id);
-                dates.add(entry.workout.date);
+                existing.put(entry.workout.date, entry.workout);
             }
             List<String> problems = new ArrayList<>();
             int imported = 0;
@@ -1395,15 +1392,18 @@ public final class MainActivity extends Activity {
                     continue;
                 }
                 for (Training.Workout workout : workouts) {
-                    if (existing.contains(workout.id)) {
-                        skipped++;
-                        continue;
-                    }
                     try {
-                        if (dates.contains(workout.date)) throw new IOException("当天已有训练记录，已保留原文件");
-                        library.saveImported(workout, Markdown.write(workout));
-                        existing.add(workout.id);
-                        dates.add(workout.date);
+                        String output = Markdown.write(workout);
+                        Training.Workout sameDay = existing.get(workout.date);
+                        if (sameDay != null) {
+                            if (!output.equals(Markdown.write(sameDay))) {
+                                throw new IOException("当天已有训练记录，已保留原文件");
+                            }
+                            skipped++;
+                            continue;
+                        }
+                        library.save(workout, output, null);
+                        existing.put(workout.date, workout);
                         imported++;
                     } catch (Exception ex) {
                         problems.add(filename + " " + workout.date + "：" + errorMessage(ex));

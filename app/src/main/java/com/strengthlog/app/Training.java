@@ -99,30 +99,23 @@ final class Training {
             return new JSONObject().put("name", name).put("sets", values);
         }
 
-        static Movement fromJson(JSONObject json, Workout workout) throws JSONException {
+        static Movement fromJson(JSONObject json) throws JSONException {
             Movement movement = new Movement(json.getString("name"));
             JSONArray values = json.getJSONArray("sets");
             for (int i = 0; i < values.length(); i++) {
-                JSONObject value = values.getJSONObject(i);
-                Set set = Set.fromJson(value);
-                if ("SINGLE".equals(value.optString("scope"))) {
-                    workout.preserveSingleWeight(movement.name, i + 1, set);
-                }
-                movement.sets.add(set);
+                movement.sets.add(Set.fromJson(values.getJSONObject(i)));
             }
             return movement;
         }
     }
 
     static final class Workout {
-        final UUID id;
         LocalDate date;
         String category = "";
         String notes = "";
         final List<Movement> movements = new ArrayList<>();
 
-        Workout(UUID id, LocalDate date) {
-            this.id = id;
+        Workout(LocalDate date) {
             this.date = date;
         }
 
@@ -138,28 +131,19 @@ final class Training {
             return date + ".md";
         }
 
-        void preserveSingleWeight(String name, int index, Set set) {
-            if (!set.mode.weighted || set.kg.trim().isEmpty()) return;
-            if (!notes.isEmpty()) notes += "\n\n";
-            notes += name + "（第 " + index + " 组）：旧记录为" + set.mode.label + "，单只 " + set.kg + " kg。";
-            set.mode = Mode.UNKNOWN;
-            set.kg = "";
-        }
-
         JSONObject json() throws JSONException {
             JSONArray items = new JSONArray();
             for (Movement movement : movements) items.put(movement.json());
-            return new JSONObject().put("id", id.toString()).put("date", date.toString())
+            return new JSONObject().put("date", date.toString())
                 .put("category", category).put("notes", notes).put("movements", items);
         }
 
         static Workout fromJson(JSONObject json) throws JSONException {
-            Workout workout = new Workout(UUID.fromString(json.getString("id")),
-                LocalDate.parse(json.getString("date")));
+            Workout workout = new Workout(LocalDate.parse(json.getString("date")));
             workout.category = json.getString("category");
             workout.notes = json.getString("notes");
             JSONArray items = json.getJSONArray("movements");
-            for (int i = 0; i < items.length(); i++) workout.movements.add(Movement.fromJson(items.getJSONObject(i), workout));
+            for (int i = 0; i < items.length(); i++) workout.movements.add(Movement.fromJson(items.getJSONObject(i)));
             return workout;
         }
     }

@@ -15,18 +15,23 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 final class Library {
     private static final String TEMP = "strengthlog-tmp-";
     private static final String BACKUP = "strengthlog-backup-";
     private static final String SEPARATOR = "~";
+    private static final Pattern DATE_FILENAME = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md");
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private final ContentResolver resolver;
     final Uri tree;
@@ -69,42 +74,24 @@ final class Library {
             scan.filenames.addAll(files.keySet());
             for (Map.Entry<String, Uri> item : files.entrySet()) {
                 String name = item.getKey();
-                if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".md")) continue;
+                if (!DATE_FILENAME.matcher(name).matches()) continue;
                 try {
                     String content = read(resolver, item.getValue());
-                    if (Markdown.normalize(content).startsWith(Markdown.TITLE + "\n")) {
-                        Training.Workout workout = Markdown.read(content);
-                        scan.entries.add(new Entry(name, item.getValue(), content, workout));
-                    }
+                    Training.Workout workout = Markdown.read(content);
+                    if (!name.equals(workout.filename())) throw new IOException("文件名与训练日期不一致");
+                    scan.entries.add(new Entry(name, item.getValue(), content, workout));
                 } catch (IOException | RuntimeException ex) {
                     scan.errors.put(name, ex.getMessage());
                 }
             }
-            scan.entries.sort(Comparator.comparing((Entry e) -> e.workout.date).reversed()
-                .thenComparing(e -> e.filename));
+            scan.entries.sort(Comparator.comparing((Entry e) -> e.workout.date).reversed());
             return scan;
         }
     }
 
     void save(Training.Workout workout, String text, Entry original) throws IOException {
-        synchronized (Library.class) {
-            for (Entry entry : scan().entries) {
-                if (entry.workout.date.equals(workout.date)
-                    && (original == null || !entry.filename.equals(original.filename))
-                    && !(entry.filename.equals(workout.filename()) && entry.text.equals(text))) {
-                    throw new IOException(workout.date + " 已有训练记录，请在历史中编辑当天记录或选择其他日期");
-                }
-            }
-            writeWorkout(workout.filename(), text, original);
-        }
-    }
-
-    // Batch import checks dates against its initial scan and each successful write.
-    void saveImported(Training.Workout workout, String text) throws IOException {
-        writeWorkout(workout.filename(), text, null);
-    }
-
-    private void writeWorkout(String filename, String text, Entry original) throws IOException {
+        String filename = workout.filename();
+        if (!DATE_FILENAME.matcher(filename).matches()) throw new IOException("训练日期须为 YYYY-MM-DD 格式");
         synchronized (Library.class) {
             Map<String, Uri> files = recover();
             Uri source = original == null ? null : files.get(original.filename);
@@ -113,7 +100,7 @@ final class Library {
                 && text.equals(read(resolver, destination))) return;
             if (original != null) verify(source, original.text);
             if ((original == null || !filename.equals(original.filename)) && files.containsKey(filename)) {
-                throw new IOException("目录中已存在同名记录");
+                throw new IOException(workout.date + " 已有训练记录，请在历史中编辑当天记录或选择其他日期");
             }
 
             Uri temp = DocumentsContract.createDocument(resolver, root, "application/octet-stream",
@@ -125,8 +112,8 @@ final class Library {
                 verify(temp, text);
                 if (source != null) {
                     verify(source, original.text);
-                    String backupName = BACKUP + encodeName(original.filename)
-                        + (filename.equals(original.filename) ? "" : SEPARATOR + encodeName(filename));
+                    String backupName = BACKUP + original.filename + SEPARATOR + filename
+                        + SEPARATOR + fingerprint(text);
                     backup = rename(source, backupName);
                     verify(backup, original.text);
                 }
@@ -174,21 +161,24 @@ final class Library {
                     // Only remove temporary files with the application's naming convention.
                 }
             } else if (name.startsWith(BACKUP)) {
-                String[] names = name.substring(BACKUP.length()).split(SEPARATOR, -1);
-                if (names.length > 2) continue;
-                String original = Uri.decode(names[0]);
-                String target = names.length == 2 ? Uri.decode(names[1]) : original;
-                if (!isMarkdownName(original) || !isMarkdownName(target)) continue;
+                String[] parts = name.substring(BACKUP.length()).split(SEPARATOR, -1);
+                if (parts.length != 3 || !DATE_FILENAME.matcher(parts[0]).matches()
+                    || !DATE_FILENAME.matcher(parts[1]).matches()) continue;
+                String original = parts[0];
+                String target = parts[1];
                 Uri destination = files.get(target);
                 if (destination != null) {
                     try {
-                        Training.Workout saved = Markdown.read(read(resolver, destination));
-                        Training.Workout previous = Markdown.read(read(resolver, item.getValue()));
-                        if (saved.id.equals(previous.id)) deleteQuietly(item.getValue());
-                    } catch (IllegalArgumentException ignored) {
+                        if (fingerprint(read(resolver, destination)).equals(parts[2])) {
+                            deleteQuietly(item.getValue());
+                            files.remove(name);
+                            continue;
+                        }
+                    } catch (IOException ignored) {
                         // Keep the backup if the destination cannot be verified.
                     }
-                } else if (!files.containsKey(original)) {
+                }
+                if (!files.containsKey(original)) {
                     files.put(original, rename(item.getValue(), original));
                 }
                 files.remove(name);
@@ -221,12 +211,13 @@ final class Library {
         }
     }
 
-    private static boolean isMarkdownName(String name) {
-        return !name.contains("/") && !name.contains("\\") && name.toLowerCase(java.util.Locale.ROOT).endsWith(".md");
-    }
-
-    private static String encodeName(String name) {
-        return name.replace("%", "%25").replace(SEPARATOR, "%7E");
+    private static String fingerprint(String text) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new AssertionError(ex);
+        }
     }
 
     private Uri rename(Uri uri, String name) throws IOException {
