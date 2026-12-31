@@ -33,24 +33,8 @@ final class Training {
         }
     }
 
-    enum Scope {
-        TOTAL("总重"), SINGLE("单只"), UNKNOWN("未注明");
-
-        final String label;
-
-        Scope(String label) {
-            this.label = label;
-        }
-
-        static Scope fromLabel(String label) {
-            for (Scope scope : values()) if (scope.label.equals(label)) return scope;
-            throw new IllegalArgumentException("未知重量口径：" + label);
-        }
-    }
-
     static final class Set {
         Mode mode = Mode.EXTERNAL;
-        Scope scope = Scope.TOTAL;
         String kg = "";
         String reps = "";
         boolean inheritedKg;
@@ -62,7 +46,6 @@ final class Training {
         Set copy() {
             Set copy = new Set();
             copy.mode = mode;
-            copy.scope = scope;
             copy.kg = kg;
             copy.reps = reps;
             copy.inheritedKg = inheritedKg;
@@ -88,14 +71,13 @@ final class Training {
         }
 
         JSONObject json() throws JSONException {
-            return new JSONObject().put("mode", mode.name()).put("scope", scope.name())
+            return new JSONObject().put("mode", mode.name())
                 .put("kg", kg).put("reps", reps).put("inheritedKg", inheritedKg);
         }
 
         static Set fromJson(JSONObject json) throws JSONException {
             Set set = new Set();
             set.mode = Mode.valueOf(json.getString("mode"));
-            set.scope = Scope.valueOf(json.getString("scope"));
             set.kg = json.getString("kg");
             set.reps = json.getString("reps");
             set.inheritedKg = json.optBoolean("inheritedKg");
@@ -103,37 +85,31 @@ final class Training {
         }
     }
 
-    static final class Exercise {
-        final UUID id;
-        String name;
-
-        Exercise(UUID id, String name) {
-            this.id = id;
-            this.name = name;
-        }
-    }
-
     static final class Movement {
-        UUID exerciseId;
         String name;
         final List<Set> sets = new ArrayList<>();
 
-        Movement(UUID exerciseId, String name) {
-            this.exerciseId = exerciseId;
+        Movement(String name) {
             this.name = name;
         }
 
         JSONObject json() throws JSONException {
             JSONArray values = new JSONArray();
             for (Set set : sets) values.put(set.json());
-            return new JSONObject().put("id", exerciseId.toString()).put("name", name)
-                .put("sets", values);
+            return new JSONObject().put("name", name).put("sets", values);
         }
 
-        static Movement fromJson(JSONObject json) throws JSONException {
-            Movement movement = new Movement(UUID.fromString(json.getString("id")), json.getString("name"));
+        static Movement fromJson(JSONObject json, Workout workout) throws JSONException {
+            Movement movement = new Movement(json.getString("name"));
             JSONArray values = json.getJSONArray("sets");
-            for (int i = 0; i < values.length(); i++) movement.sets.add(Set.fromJson(values.getJSONObject(i)));
+            for (int i = 0; i < values.length(); i++) {
+                JSONObject value = values.getJSONObject(i);
+                Set set = Set.fromJson(value);
+                if ("SINGLE".equals(value.optString("scope"))) {
+                    workout.preserveSingleWeight(movement.name, i + 1, set);
+                }
+                movement.sets.add(set);
+            }
             return movement;
         }
     }
@@ -162,6 +138,14 @@ final class Training {
             return date + ".md";
         }
 
+        void preserveSingleWeight(String name, int index, Set set) {
+            if (!set.mode.weighted || set.kg.trim().isEmpty()) return;
+            if (!notes.isEmpty()) notes += "\n\n";
+            notes += name + "（第 " + index + " 组）：旧记录为" + set.mode.label + "，单只 " + set.kg + " kg。";
+            set.mode = Mode.UNKNOWN;
+            set.kg = "";
+        }
+
         JSONObject json() throws JSONException {
             JSONArray items = new JSONArray();
             for (Movement movement : movements) items.put(movement.json());
@@ -175,7 +159,7 @@ final class Training {
             workout.category = json.getString("category");
             workout.notes = json.getString("notes");
             JSONArray items = json.getJSONArray("movements");
-            for (int i = 0; i < items.length(); i++) workout.movements.add(Movement.fromJson(items.getJSONObject(i)));
+            for (int i = 0; i < items.length(); i++) workout.movements.add(Movement.fromJson(items.getJSONObject(i), workout));
             return workout;
         }
     }
@@ -184,7 +168,7 @@ final class Training {
         final UUID id;
         String name = "";
         String category = "";
-        final List<UUID> exerciseIds = new ArrayList<>();
+        final List<String> exercises = new ArrayList<>();
 
         Template(UUID id) {
             this.id = id;
@@ -192,18 +176,9 @@ final class Training {
 
         JSONObject json() throws JSONException {
             JSONArray items = new JSONArray();
-            for (UUID exerciseId : exerciseIds) items.put(exerciseId.toString());
+            for (String exercise : exercises) items.put(exercise);
             return new JSONObject().put("id", id.toString()).put("name", name)
-                .put("category", category).put("exercises", items);
-        }
-
-        static Template fromJson(JSONObject json) throws JSONException {
-            Template template = new Template(UUID.fromString(json.getString("id")));
-            template.name = json.getString("name");
-            template.category = json.getString("category");
-            JSONArray items = json.getJSONArray("exercises");
-            for (int i = 0; i < items.length(); i++) template.exerciseIds.add(UUID.fromString(items.getString(i)));
-            return template;
+                .put("category", category).put("exerciseNames", items);
         }
     }
 

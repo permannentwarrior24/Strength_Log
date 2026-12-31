@@ -7,7 +7,6 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,7 +18,7 @@ final class LegacyNotes {
     private static final Pattern WEIGHT = Pattern.compile(
         "^(.+?)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*kg\\s*$", Pattern.CASE_INSENSITIVE);
 
-    static List<Training.Workout> read(String input, Function<String, UUID> exerciseId) {
+    static List<Training.Workout> read(String input) {
         List<Training.Workout> records = new ArrayList<>();
         List<String> lines = new ArrayList<>();
         LocalDate date = null;
@@ -30,7 +29,7 @@ final class LegacyNotes {
             if (match.matches()) {
                 LocalDate parsedDate = parseDate(match.group(1));
                 if (parsedDate != null) {
-                    if (date != null) records.add(record(date, category, lines, index++, exerciseId));
+                    if (date != null) records.add(record(date, category, lines, index++));
                     date = parsedDate;
                     category = Training.singleLine(match.group(2));
                     lines.clear();
@@ -39,12 +38,8 @@ final class LegacyNotes {
             }
             if (date != null) lines.add(line);
         }
-        if (date != null) records.add(record(date, category, lines, index, exerciseId));
+        if (date != null) records.add(record(date, category, lines, index));
         return records;
-    }
-
-    static UUID stableExerciseId(String name) {
-        return stableId("legacy-exercise\n" + name);
     }
 
     private static LocalDate parseDate(String date) {
@@ -56,7 +51,7 @@ final class LegacyNotes {
     }
 
     private static Training.Workout record(LocalDate date, String category, List<String> lines,
-        int index, Function<String, UUID> exerciseId) {
+        int index) {
         UUID id = stableId("legacy-workout\n" + date + "\n" + category + "\n"
             + index + "\n" + String.join("\n", lines).trim());
         Training.Workout workout = new Training.Workout(id, date);
@@ -100,11 +95,10 @@ final class LegacyNotes {
                 continue;
             }
 
-            UUID idForMovement = exerciseId.apply(name);
             Training.Movement last = workout.movements.isEmpty() ? null
                 : workout.movements.get(workout.movements.size() - 1);
-            if (last == null || !last.exerciseId.equals(idForMovement)) {
-                last = new Training.Movement(idForMovement, name);
+            if (last == null || !last.name.equals(name)) {
+                last = new Training.Movement(name);
                 workout.movements.add(last);
             }
             int firstSet = last.sets.size() + 1;

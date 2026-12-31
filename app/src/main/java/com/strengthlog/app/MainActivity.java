@@ -30,7 +30,6 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -417,8 +416,7 @@ public final class MainActivity extends Activity {
         if (date.contains(term) || date.replace("-", "").contains(term)
             || workout.category.toLowerCase(Locale.ROOT).contains(term)) return true;
         for (Training.Movement movement : workout.movements) {
-            if (state.name(movement).toLowerCase(Locale.ROOT).contains(term)
-                || movement.name.toLowerCase(Locale.ROOT).contains(term)) return true;
+            if (movement.name.toLowerCase(Locale.ROOT).contains(term)) return true;
         }
         return false;
     }
@@ -429,7 +427,7 @@ public final class MainActivity extends Activity {
         String category = workout.category.isEmpty() ? "自由训练" : workout.category;
         ui.add(card, ui.text(workout.date + "  ·  " + category, 17, ui.text, true), 0);
         List<String> names = new ArrayList<>();
-        for (Training.Movement movement : workout.movements) names.add(state.name(movement));
+        for (Training.Movement movement : workout.movements) names.add(movement.name);
         String summary = workout.setCount() + " 组";
         if (!names.isEmpty()) summary += "  ·  " + String.join("、", names);
         TextView detail = ui.text(summary, 14, ui.secondary, false);
@@ -493,10 +491,7 @@ public final class MainActivity extends Activity {
         boolean changed = false;
         for (Library.Entry entry : entries) {
             for (Training.Movement movement : entry.workout.movements) {
-                if (!state.exercises.containsKey(movement.exerciseId)) {
-                    state.exercises.put(movement.exerciseId, new Training.Exercise(movement.exerciseId, movement.name));
-                    changed = true;
-                }
+                changed |= state.exercises.add(movement.name);
             }
         }
         if (changed) saveCatalog();
@@ -513,10 +508,7 @@ public final class MainActivity extends Activity {
         Training.Workout workout = new Training.Workout(UUID.randomUUID(), LocalDate.now());
         if (template != null) {
             workout.category = template.category;
-            for (UUID id : template.exerciseIds) {
-                Training.Exercise item = state.exercises.get(id);
-                if (item != null) workout.movements.add(newMovement(item, workout.id));
-            }
+            for (String name : template.exercises) workout.movements.add(newMovement(name, workout.id));
         }
         editorReturn = page;
         cleanHistoryView = false;
@@ -547,7 +539,6 @@ public final class MainActivity extends Activity {
         }
         try {
             Training.Workout workout = Markdown.read(entry.text);
-            for (Training.Movement movement : workout.movements) movement.name = state.name(movement);
             editorReturn = page;
             draft = new AppState.Draft(workout, entry, state.tree().toString());
             cleanHistoryView = true;
@@ -597,7 +588,7 @@ public final class MainActivity extends Activity {
         updateEditorCount();
         ui.weight(heading, draftCount, 0);
         ui.width(heading, secondary("+ 添加动作", () -> pickExercise(exercise -> {
-            if (workout.movements.stream().anyMatch(item -> item.exerciseId.equals(exercise.id))) {
+            if (workout.movements.stream().anyMatch(item -> item.name.equals(exercise))) {
                 message("这个动作已在本次训练中，可以继续添加训练组");
                 return;
             }
@@ -629,14 +620,14 @@ public final class MainActivity extends Activity {
         ui.weight(actions, primary("保存训练", this::saveWorkout), 8);
     }
 
-    private Training.Movement newMovement(Training.Exercise item, UUID current) {
-        Training.Movement movement = new Training.Movement(item.id, item.name);
-        Training.Movement last = previous(item.id, current);
+    private Training.Movement newMovement(String name, UUID current) {
+        Training.Movement movement = new Training.Movement(name);
+        Training.Movement last = previous(name, current);
         Training.Set initial = new Training.Set();
         if (last != null && !last.sets.isEmpty()) {
             Training.Set previous = last.sets.get(0);
             initial.mode = previous.mode == Training.Mode.UNKNOWN ? Training.Mode.BODY : previous.mode;
-        } else if (item.name.contains("自重") || item.name.equals("引体向上") || item.name.endsWith("俯卧撑")) {
+        } else if (name.contains("自重") || name.equals("引体向上") || name.endsWith("俯卧撑")) {
             initial.mode = Training.Mode.BODY;
         }
         movement.sets.add(initial);
@@ -646,22 +637,22 @@ public final class MainActivity extends Activity {
     private LinearLayout movementCard(Training.Workout workout, Training.Movement movement) {
         LinearLayout card = ui.card();
         LinearLayout title = ui.row();
-        ui.weight(title, ui.text(state.name(movement), 19, ui.text, true), 0);
+        ui.weight(title, ui.text(movement.name, 19, ui.text, true), 0);
         TextView delete = ui.button("移除", ui.surface, ui.secondary, () -> {
             workout.movements.remove(movement);
             refreshEditor();
         });
-        delete.setContentDescription("移除动作 " + state.name(movement));
+        delete.setContentDescription("移除动作 " + movement.name);
         ui.width(title, delete, 56);
         ui.add(card, title, 0);
 
-        Training.Movement last = previous(movement.exerciseId, workout.id);
+        Training.Movement last = previous(movement.name, workout.id);
         if (last != null && !last.sets.isEmpty()) {
             List<String> summary = new ArrayList<>();
             for (Training.Set set : last.sets) {
                 if (set.mode.weighted) {
                     String load = set.mode == Training.Mode.EXTERNAL ? "" : set.mode.label + " ";
-                    summary.add(load + set.kg + " kg " + set.scope.label + " × " + set.reps);
+                    summary.add(load + set.kg + " kg × " + set.reps);
                 } else {
                     summary.add(set.mode.label + " × " + set.reps);
                 }
@@ -678,17 +669,13 @@ public final class MainActivity extends Activity {
         LinearLayout actions = ui.row();
         ui.weight(actions, secondary("+ 加一组", () -> {
             Training.Set next = lastSet == null ? new Training.Set() : lastSet.copy();
-            if (next.scope != Training.Scope.TOTAL) {
-                next.scope = Training.Scope.TOTAL;
-                next.kg = "";
-            }
             next.reps = "";
             next.inheritedKg = true;
             movement.sets.add(next);
             focusSet = next;
             refreshEditor();
         }), 0);
-        if (lastSet != null && lastSet.scope == Training.Scope.TOTAL) {
+        if (lastSet != null) {
             ui.weight(actions, secondary("复制上一组", () -> {
                 if (lastSet.reps.trim().isEmpty()) {
                     message("请先填写上一组的次数");
@@ -706,8 +693,7 @@ public final class MainActivity extends Activity {
         LinearLayout container = ui.column();
         LinearLayout controls = ui.row();
         ui.width(controls, ui.text(Integer.toString(index), 14, ui.secondary, true), 24);
-        TextView mode = ui.button(set.mode.label + (set.mode.weighted ? " · " + set.scope.label : ""),
-            ui.background, ui.secondary, () -> editLoad(set));
+        TextView mode = ui.button(set.mode.label, ui.background, ui.secondary, () -> editLoad(set));
         mode.setTextSize(12);
         mode.setContentDescription("第 " + index + " 组重量类型：" + mode.getText());
         ui.weight(controls, mode, 0);
@@ -723,9 +709,8 @@ public final class MainActivity extends Activity {
         LinearLayout values = ui.row();
         ui.padding(values, 24, 0, 0, 0);
         if (set.mode.weighted) {
-            String label = set.scope == Training.Scope.TOTAL ? "总重量 kg" : "重量 kg";
-            EditText kg = ui.field(label, set.kg, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, false);
-            kg.setContentDescription("第 " + index + " 组" + label);
+            EditText kg = ui.field("总重量 kg", set.kg, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, false);
+            kg.setContentDescription("第 " + index + " 组总重量 kg");
             Ui.watch(kg, value -> {
                 set.kg = value.replace(',', '.');
                 set.inheritedKg = false;
@@ -753,34 +738,18 @@ public final class MainActivity extends Activity {
         String[] labels = modes.stream().map(mode -> mode.label).toArray(String[]::new);
         dialog().setTitle("重量类型").setSingleChoiceItems(labels, modes.indexOf(set.mode), (d, i) -> {
             d.dismiss();
-            Training.Mode mode = modes.get(i);
-            if (!mode.weighted || set.scope == Training.Scope.TOTAL) {
-                set.mode = mode;
-                if (!mode.weighted) {
-                    set.kg = "";
-                    set.scope = Training.Scope.TOTAL;
-                }
-                refreshEditor();
-            } else {
-                String[] scopes = {"按总重重新填写", "保留原口径（" + set.scope.label + "）"};
-                dialog().setTitle("重量口径").setItems(scopes, (scopeDialog, j) -> {
-                    set.mode = mode;
-                    if (j == 0) {
-                        set.scope = Training.Scope.TOTAL;
-                        set.kg = "";
-                    }
-                    refreshEditor();
-                }).setNegativeButton("取消", null).show();
-            }
+            set.mode = modes.get(i);
+            if (!set.mode.weighted) set.kg = "";
+            refreshEditor();
         }).setNegativeButton("取消", null).show();
     }
 
-    private Training.Movement previous(UUID exerciseId, UUID current) {
+    private Training.Movement previous(String name, UUID current) {
         for (Library.Entry entry : scan.entries) {
             if (entry.workout.id.equals(current)) continue;
             if (draft != null && entry.workout.date.isAfter(draft.workout.date)) continue;
             for (Training.Movement movement : entry.workout.movements) {
-                if (movement.exerciseId.equals(exerciseId) && !movement.sets.isEmpty()) return movement;
+                if (movement.name.equals(name) && !movement.sets.isEmpty()) return movement;
             }
         }
         return null;
@@ -998,12 +967,7 @@ public final class MainActivity extends Activity {
         for (Training.Template template : state.templates.values()) {
             LinearLayout card = ui.card();
             ui.add(card, ui.text(template.name, 20, ui.text, true), 0);
-            List<String> names = new ArrayList<>();
-            for (UUID id : template.exerciseIds) {
-                Training.Exercise exercise = state.exercises.get(id);
-                if (exercise != null) names.add(exercise.name);
-            }
-            ui.add(card, ui.text(String.join("  ·  ", names), 14, ui.secondary, false), 6);
+            ui.add(card, ui.text(String.join("  ·  ", template.exercises), 14, ui.secondary, false), 6);
             LinearLayout actions = ui.row();
             ui.weight(actions, secondary("开始训练", () -> newWorkout(template)), 0);
             ui.weight(actions, ui.button("编辑", ui.surface, ui.text, () -> editTemplate(template)), 8);
@@ -1017,7 +981,7 @@ public final class MainActivity extends Activity {
         if (existing != null) {
             temp.name = existing.name;
             temp.category = existing.category;
-            temp.exerciseIds.addAll(existing.exerciseIds);
+            temp.exercises.addAll(existing.exercises);
         }
         renderTemplate(temp, existing != null);
     }
@@ -1035,36 +999,35 @@ public final class MainActivity extends Activity {
                 renderTemplate(temp, existing);
             })), 8);
         section("动作顺序", 20);
-        for (int i = 0; i < temp.exerciseIds.size(); i++) {
+        for (int i = 0; i < temp.exercises.size(); i++) {
             int index = i;
-            Training.Exercise exercise = state.exercises.get(temp.exerciseIds.get(i));
-            if (exercise == null) continue;
+            String exercise = temp.exercises.get(i);
             LinearLayout row = ui.row();
-            ui.weight(row, ui.text((i + 1) + "  " + exercise.name, 16, ui.text, true), 0);
+            ui.weight(row, ui.text((i + 1) + "  " + exercise, 16, ui.text, true), 0);
             if (i > 0) {
                 TextView up = secondary("↑", () -> moveTemplate(temp, existing, index, -1));
-                up.setContentDescription("上移动作 " + exercise.name);
+                up.setContentDescription("上移动作 " + exercise);
                 ui.width(row, up, 48);
             }
-            if (i < temp.exerciseIds.size() - 1) {
+            if (i < temp.exercises.size() - 1) {
                 TextView down = secondary("↓", () -> moveTemplate(temp, existing, index, 1));
-                down.setContentDescription("下移动作 " + exercise.name);
+                down.setContentDescription("下移动作 " + exercise);
                 ui.width(row, down, 48);
             }
             TextView remove = ui.button("×", ui.surface, ui.secondary, () -> {
-                temp.exerciseIds.remove(index);
+                temp.exercises.remove(index);
                 renderTemplate(temp, existing);
             });
-            remove.setContentDescription("移除动作 " + exercise.name);
+            remove.setContentDescription("移除动作 " + exercise);
             ui.width(row, remove, 48);
             ui.add(body, row, 7);
         }
         ui.add(body, secondary("+ 添加动作", () -> pickExercise(exercise -> {
-            if (temp.exerciseIds.contains(exercise.id)) {
+            if (temp.exercises.contains(exercise)) {
                 message("这个动作已在模板中");
                 return;
             }
-            temp.exerciseIds.add(exercise.id);
+            temp.exercises.add(exercise);
             renderTemplate(temp, existing);
         })), 12);
         if (existing) {
@@ -1079,7 +1042,7 @@ public final class MainActivity extends Activity {
         LinearLayout bar = footer();
         ui.weight(bar, primary("保存模板", () -> {
             temp.name = Training.singleLine(temp.name);
-            if (temp.name.isEmpty() || temp.exerciseIds.isEmpty()) {
+            if (temp.name.isEmpty() || temp.exercises.isEmpty()) {
                 message("请填写模板名称并添加至少一个动作");
                 return;
             }
@@ -1091,7 +1054,7 @@ public final class MainActivity extends Activity {
     }
 
     private void moveTemplate(Training.Template temp, boolean existing, int index, int delta) {
-        java.util.Collections.swap(temp.exerciseIds, index, index + delta);
+        java.util.Collections.swap(temp.exercises, index, index + delta);
         renderTemplate(temp, existing);
     }
 
@@ -1109,12 +1072,12 @@ public final class MainActivity extends Activity {
 
     private void renderExerciseCatalog(LinearLayout list, String term) {
         list.removeAllViews();
-        for (Training.Exercise item : matchingExercises(term)) {
+        for (String item : matchingExercises(term)) {
             LinearLayout card = ui.card();
             LinearLayout heading = ui.row();
-            ui.weight(heading, ui.text(item.name, 17, ui.text, true), 0);
+            ui.weight(heading, ui.text(item, 17, ui.text, true), 0);
             TextView rename = ui.button("改名", ui.surface, ui.accent, () ->
-                askText("修改动作名称", "动作名称", item.name, value -> renameExercise(item, value)));
+                askText("修改动作名称", "动作名称", item, value -> renameExercise(item, value)));
             ui.width(heading, rename, 56);
             ui.add(card, heading, 0);
             ui.add(list, card, 9);
@@ -1122,43 +1085,50 @@ public final class MainActivity extends Activity {
         if (list.getChildCount() == 0) ui.add(list, ui.text("未找到动作", 14, ui.secondary, false), 10);
     }
 
-    private void renameExercise(Training.Exercise exercise, String value) {
+    private void renameExercise(String before, String value) {
         String name = Training.singleLine(value);
         if (name.isEmpty()) {
             message("请输入动作名称");
             return;
         }
-        Training.Exercise duplicate = state.find(name);
-        if (duplicate != null && duplicate != exercise) {
+        if (name.equals(before)) return;
+        if (state.exercises.contains(name)) {
             message("已有同名动作");
             return;
         }
-        String before = exercise.name;
-        exercise.name = name;
+        state.exercises.remove(before);
+        state.exercises.add(name);
+        for (Training.Template template : state.templates.values()) {
+            java.util.Collections.replaceAll(template.exercises, before, name);
+        }
         if (saveCatalog()) {
             if (draft != null) {
                 for (Training.Movement movement : draft.workout.movements) {
-                    if (movement.exerciseId.equals(exercise.id)) movement.name = name;
+                    if (movement.name.equals(before)) movement.name = name;
                 }
                 persistDraft();
             }
             show(Page.EXERCISES);
         } else {
-            exercise.name = before;
+            state.exercises.remove(name);
+            state.exercises.add(before);
+            for (Training.Template template : state.templates.values()) {
+                java.util.Collections.replaceAll(template.exercises, name, before);
+            }
         }
     }
 
-    private List<Training.Exercise> matchingExercises(String query) {
+    private List<String> matchingExercises(String query) {
         String term = query.trim().toLowerCase(Locale.ROOT);
-        List<Training.Exercise> list = new ArrayList<>();
-        for (Training.Exercise item : state.exercises.values()) {
-            if (item.name.toLowerCase(Locale.ROOT).contains(term)) list.add(item);
+        List<String> list = new ArrayList<>();
+        for (String item : state.exercises) {
+            if (item.toLowerCase(Locale.ROOT).contains(term)) list.add(item);
         }
-        list.sort(Comparator.comparing(exercise -> exercise.name));
+        list.sort(String::compareTo);
         return list;
     }
 
-    private void pickExercise(Consumer<Training.Exercise> selection) {
+    private void pickExercise(Consumer<String> selection) {
         LinearLayout panel = ui.column();
         ui.padding(panel, 18, 4, 18, 0);
         EditText filter = ui.field("搜索或输入新动作", "", TEXT, false);
@@ -1173,8 +1143,8 @@ public final class MainActivity extends Activity {
         AlertDialog picker = dialog().setTitle("添加训练动作").setView(panel).setNegativeButton("取消", null).create();
         Consumer<String> update = value -> {
             list.removeAllViews();
-            for (Training.Exercise item : matchingExercises(value)) {
-                ui.add(list, ui.button(item.name, ui.surface, ui.text, () -> {
+            for (String item : matchingExercises(value)) {
+                ui.add(list, ui.button(item, ui.surface, ui.text, () -> {
                     picker.dismiss();
                     selection.accept(item);
                 }), 5);
@@ -1193,24 +1163,19 @@ public final class MainActivity extends Activity {
         picker.show();
     }
 
-    private void createExercise(String initial, Consumer<Training.Exercise> result) {
+    private void createExercise(String initial, Consumer<String> result) {
         askText("新建动作", "动作名称", initial, value -> {
             String name = Training.singleLine(value);
             if (name.isEmpty()) {
                 message("请输入动作名称");
                 return;
             }
-            Training.Exercise existing = state.find(name);
-            if (existing != null) {
-                result.accept(existing);
+            if (!state.exercises.add(name)) {
+                result.accept(name);
                 return;
             }
-            UUID id = LegacyNotes.stableExerciseId(name);
-            if (state.exercises.containsKey(id)) id = UUID.randomUUID();
-            Training.Exercise exercise = new Training.Exercise(id, name);
-            state.exercises.put(id, exercise);
-            if (saveCatalog()) result.accept(exercise);
-            else state.exercises.remove(id);
+            if (saveCatalog()) result.accept(name);
+            else state.exercises.remove(name);
         });
     }
 
@@ -1407,8 +1372,6 @@ public final class MainActivity extends Activity {
         Uri tree = state.tree();
         if (tree == null || busy) return;
         message("正在导入 Markdown…");
-        Map<String, UUID> ids = new HashMap<>();
-        for (Training.Exercise exercise : state.exercises.values()) ids.put(exercise.name, exercise.id);
         work(() -> {
             Library library = new Library(this, tree);
             Set<UUID> existing = new HashSet<>();
@@ -1425,12 +1388,7 @@ public final class MainActivity extends Activity {
                 List<Training.Workout> workouts;
                 try {
                     String content = Library.read(getContentResolver(), file);
-                    if (Markdown.normalize(content).startsWith(Markdown.TITLE + "\n")) {
-                        workouts = java.util.Collections.singletonList(Markdown.read(content));
-                    } else {
-                        workouts = LegacyNotes.read(content,
-                            name -> ids.computeIfAbsent(name, LegacyNotes::stableExerciseId));
-                    }
+                    workouts = Markdown.readImport(content);
                     if (workouts.isEmpty()) throw new IllegalArgumentException("没有找到支持格式的训练记录");
                 } catch (Exception ex) {
                     problems.add(filename + "：" + errorMessage(ex));

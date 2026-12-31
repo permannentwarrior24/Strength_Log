@@ -15,12 +15,14 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 final class AppState {
     final SharedPreferences prefs;
-    final Map<UUID, Training.Exercise> exercises = new LinkedHashMap<>();
+    final Set<String> exercises = new LinkedHashSet<>();
     final Map<UUID, Training.Template> templates = new LinkedHashMap<>();
     private final AtomicFile draftFile;
 
@@ -40,14 +42,29 @@ final class AppState {
         prefs = preferences(context);
         draftFile = new AtomicFile(new File(context.getFilesDir(), "draft.json"));
         JSONArray catalog = new JSONArray(prefs.getString("exercises", "[]"));
+        Map<String, String> legacyNames = new LinkedHashMap<>();
         for (int i = 0; i < catalog.length(); i++) {
-            JSONObject item = catalog.getJSONObject(i);
-            UUID id = UUID.fromString(item.getString("id"));
-            exercises.put(id, new Training.Exercise(id, item.getString("name")));
+            JSONObject item = catalog.optJSONObject(i);
+            String name = item == null ? catalog.getString(i) : item.getString("name");
+            exercises.add(name);
+            if (item != null) legacyNames.put(item.getString("id"), name);
         }
         JSONArray saved = new JSONArray(prefs.getString("templates", "[]"));
         for (int i = 0; i < saved.length(); i++) {
-            Training.Template template = Training.Template.fromJson(saved.getJSONObject(i));
+            JSONObject item = saved.getJSONObject(i);
+            Training.Template template = new Training.Template(UUID.fromString(item.getString("id")));
+            template.name = item.getString("name");
+            template.category = item.getString("category");
+            JSONArray names = item.optJSONArray("exerciseNames");
+            if (names != null) {
+                for (int j = 0; j < names.length(); j++) template.exercises.add(names.getString(j));
+            } else {
+                JSONArray ids = item.getJSONArray("exercises");
+                for (int j = 0; j < ids.length(); j++) {
+                    String name = legacyNames.get(ids.getString(j));
+                    if (name != null && !template.exercises.contains(name)) template.exercises.add(name);
+                }
+            }
             templates.put(template.id, template);
         }
     }
@@ -61,23 +78,9 @@ final class AppState {
         return value.isEmpty() ? null : Uri.parse(value);
     }
 
-    Training.Exercise find(String name) {
-        for (Training.Exercise exercise : exercises.values()) {
-            if (exercise.name.equals(name)) return exercise;
-        }
-        return null;
-    }
-
-    String name(Training.Movement movement) {
-        Training.Exercise item = exercises.get(movement.exerciseId);
-        return item == null ? movement.name : item.name;
-    }
-
     void persistCatalog() throws JSONException, IOException {
         JSONArray list = new JSONArray();
-        for (Training.Exercise exercise : exercises.values()) {
-            list.put(new JSONObject().put("id", exercise.id.toString()).put("name", exercise.name));
-        }
+        for (String exercise : exercises) list.put(exercise);
         JSONArray saved = new JSONArray();
         for (Training.Template template : templates.values()) saved.put(template.json());
         if (!prefs.edit().putString("exercises", list.toString()).putString("templates", saved.toString()).commit()) {
