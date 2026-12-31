@@ -119,16 +119,15 @@ final class GitHubSync {
             String deletionKey = deletionKey(directory, config.repository, config.branch, config.folder);
 
             List<Change> pending = new ArrayList<>();
-            Set<String> conflicts = new HashSet<>();
-            if (scan.entries.isEmpty() && !prefs.contains(deletionKey)) return "暂无记录需要同步";
+            Set<String> conflicts = new HashSet<>(scan.duplicates);
+            if (scan.filenames.isEmpty() && !prefs.contains(deletionKey)) return "暂无记录需要同步";
 
             String head = api.get(ref).getJSONObject("object").getString("sha");
             String tree = api.get("/git/commits/" + head).getJSONObject("tree").getString("sha");
             Map<String, Remote> remoteFiles = api.remoteFiles(tree);
 
-            Set<String> localNames = new HashSet<>(scan.errors.keySet());
-            localNames.addAll(scan.filenames);
             for (Library.Entry entry : scan.entries) {
+                if (scan.duplicates.contains(entry.filename)) continue;
                 String local = blobId(entry.text);
                 Remote remote = remoteFiles.get(entry.filename);
                 String known = baseline.optString(entry.filename, "");
@@ -148,7 +147,7 @@ final class GitHubSync {
             Set<String> completedDeletions = new HashSet<>();
             for (Iterator<String> keys = deletions.keys(); keys.hasNext();) {
                 String name = keys.next();
-                if (localNames.contains(name)) continue;
+                if (scan.filenames.contains(name)) continue;
                 Remote remote = remoteFiles.get(name);
                 String known = baseline.optString(name, "");
                 if (remote == null) {

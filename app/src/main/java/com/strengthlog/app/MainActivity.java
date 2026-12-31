@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -73,7 +74,6 @@ public final class MainActivity extends Activity {
     private LinearLayout calendarBody;
     private String query = "";
     private YearMonth month = YearMonth.now();
-    private LocalDate selectedDay;
     private Page page = Page.HOME;
     private Page editorReturn = Page.HOME;
 
@@ -324,11 +324,10 @@ public final class MainActivity extends Activity {
         prev.setContentDescription("上个月");
         ui.width(controls, prev, 48);
         TextView heading = ui.button(month.getYear() + " 年 " + month.getMonthValue() + " 月",
-            ui.surface, ui.text, () -> chooseDate(selectedDay == null ? month.atDay(1) : selectedDay, value -> {
+            ui.surface, ui.text, () -> chooseDate(month.atDay(1), value -> {
                 month = YearMonth.from(value);
-                selectedDay = value;
                 renderCalendar();
-                renderHistoryItems();
+                showCalendarDay(value);
             }));
         heading.setContentDescription("选择日期 " + heading.getText());
         ui.weight(controls, heading, 6);
@@ -343,7 +342,7 @@ public final class MainActivity extends Activity {
         for (String day : new String[]{"一", "二", "三", "四", "五", "六", "日"}) {
             TextView weekday = ui.text(day, 12, ui.secondary, true);
             weekday.setGravity(Gravity.CENTER);
-            ui.weight(weekdays, weekday, 0);
+            ui.weight(weekdays, weekday, weekdays.getChildCount() == 0 ? 0 : 2);
         }
         ui.add(calendarBody, weekdays, 12);
         Map<LocalDate, Integer> days = new HashMap<>();
@@ -354,44 +353,72 @@ public final class MainActivity extends Activity {
         int slots = start + month.lengthOfMonth();
         for (int slot = 0; slot < slots; slot += 7) {
             LinearLayout week = ui.row();
+            week.setBaselineAligned(false);
             for (int col = 0; col < 7; col++) {
+                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, ui.dp(48), 1);
+                cell.leftMargin = col == 0 ? 0 : ui.dp(2);
                 int day = slot + col - start + 1;
                 if (day < 1 || day > month.lengthOfMonth()) {
-                    ui.weight(week, new View(this), 0);
+                    week.addView(new View(this), cell);
                     continue;
                 }
                 LocalDate date = month.atDay(day);
                 int count = days.getOrDefault(date, 0);
-                boolean active = date.equals(selectedDay);
                 TextView item = ui.button(Integer.toString(day) + (count > 0 ? "·" : ""),
-                    active ? ui.accent : count > 0 ? ui.soft : ui.background,
-                    active ? ui.onAccent : count > 0 ? ui.accent : ui.text, () -> {
-                        selectedDay = date.equals(selectedDay) ? null : date;
-                        renderCalendar();
-                        renderHistoryItems();
-                    });
+                    count > 0 ? ui.soft : ui.surface, count > 0 ? ui.accent : ui.text,
+                    () -> showCalendarDay(date));
                 item.setContentDescription(date + (count > 0 ? "，" + count + " 次训练" : ""));
                 item.setTextSize(13);
-                item.setSelected(active);
                 ui.padding(item, 1, 2, 1, 2);
-                ui.weight(week, item, 2);
+                week.addView(item, cell);
             }
             ui.add(calendarBody, week, 3);
         }
-        if (selectedDay != null) ui.add(calendarBody, secondary("显示所有日期", () -> {
-            selectedDay = null;
-            renderCalendar();
-            renderHistoryItems();
-        }), 8);
     }
 
     private void changeMonth(int amount) {
         month = month.plusMonths(amount);
-        if (selectedDay != null) {
-            selectedDay = null;
-            renderHistoryItems();
-        }
         renderCalendar();
+    }
+
+    private void showCalendarDay(LocalDate date) {
+        if (getCurrentFocus() instanceof EditText) hideKeyboard();
+        List<Library.Entry> records = new ArrayList<>();
+        for (Library.Entry entry : scan.entries) {
+            if (date.equals(entry.workout.date)) records.add(entry);
+        }
+        String title = date + " 的训练";
+        if (records.size() == 1) {
+            showCalendarRecord(title, records.get(0));
+        } else if (records.size() > 1) {
+            String[] paths = records.stream().map(entry -> entry.path).toArray(String[]::new);
+            dialog().setTitle(title).setItems(paths, (d, index) -> showCalendarRecord(title, records.get(index)))
+                .setNegativeButton("关闭", null).show();
+        } else if (!scanError.isEmpty() || scan.filenames.contains(date + ".md")) {
+            dialog().setTitle(title).setMessage(scanError.isEmpty() ? "当天的训练文件无法读取。" : scanError)
+                .setPositiveButton("关闭", null).show();
+        } else if (busy && !Objects.equals(scannedTree, state.tree())) {
+            message("正在读取训练记录，请稍后再试");
+        } else {
+            dialog().setTitle(title).setMessage("当天没有训练记录。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("新增训练记录", (d, w) -> newWorkout(null, date)).show();
+        }
+    }
+
+    private void showCalendarRecord(String title, Library.Entry entry) {
+        Training.Workout workout = entry.workout;
+        StringBuilder detail = new StringBuilder(workout.category.isEmpty() ? "自由训练" : workout.category);
+        for (Training.Movement movement : workout.movements) {
+            detail.append("\n\n").append(movement.name);
+            for (int i = 0; i < movement.sets.size(); i++) {
+                detail.append("\n第 ").append(i + 1).append(" 组  ").append(describeSet(movement.sets.get(i)));
+            }
+        }
+        if (!workout.notes.isEmpty()) detail.append("\n\n感受与备注\n").append(workout.notes);
+        dialog().setTitle(title).setView(scrollableText(detail.toString(), false))
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("编辑训练", (d, w) -> openRecord(entry)).show();
     }
 
     private void renderHistoryItems() {
@@ -401,7 +428,6 @@ public final class MainActivity extends Activity {
         int hits = 0;
         for (Library.Entry entry : scan.entries) {
             Training.Workout workout = entry.workout;
-            if (selectedDay != null && !selectedDay.equals(workout.date)) continue;
             if (!term.isEmpty() && !matches(workout, term)) continue;
             ui.add(historyItems, recordCard(entry), hits == 0 ? 0 : 9);
             hits++;
@@ -432,6 +458,9 @@ public final class MainActivity extends Activity {
         detail.setMaxLines(2);
         detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ui.add(card, detail, 5);
+        if (scan.duplicates.contains(entry.filename)) {
+            ui.add(card, ui.text(entry.path, 13, ui.secondary, false), 5);
+        }
         card.setFocusable(true);
         card.setOnClickListener(v -> openRecord(entry));
         return card;
@@ -476,11 +505,12 @@ public final class MainActivity extends Activity {
     }
 
     private boolean sameScan(Library.Scan before, Library.Scan after) {
-        if (before.entries.size() != after.entries.size() || !before.errors.equals(after.errors)) return false;
+        if (before.entries.size() != after.entries.size() || !before.errors.equals(after.errors)
+            || !before.filenames.equals(after.filenames) || !before.duplicates.equals(after.duplicates)) return false;
         for (int i = 0; i < before.entries.size(); i++) {
             Library.Entry old = before.entries.get(i);
             Library.Entry current = after.entries.get(i);
-            if (!old.filename.equals(current.filename) || !old.text.equals(current.text)) return false;
+            if (!old.path.equals(current.path) || !old.text.equals(current.text)) return false;
         }
         return true;
     }
@@ -496,14 +526,18 @@ public final class MainActivity extends Activity {
     }
 
     private void newWorkout(Training.Template template) {
+        newWorkout(template, LocalDate.now());
+    }
+
+    private void newWorkout(Training.Template template, LocalDate date) {
         if (draft != null) {
             draftInProgress(() -> {
-                editorReturn = Page.HOME;
+                editorReturn = page;
                 show(Page.EDITOR);
             });
             return;
         }
-        Training.Workout workout = new Training.Workout(LocalDate.now());
+        Training.Workout workout = new Training.Workout(date);
         if (template != null) {
             workout.category = template.category;
             for (String name : template.exercises) workout.movements.add(newMovement(name, workout.date));
@@ -526,8 +560,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openRecord(Library.Entry entry) {
-        if (draft != null && draft.original != null && draft.original.filename.equals(entry.filename)
-            && draft.directory.equals(state.tree().toString())) {
+        if (isDraftSource(entry) && draft.directory.equals(state.tree().toString())) {
             editorReturn = page;
             show(Page.EDITOR);
             return;
@@ -545,6 +578,12 @@ public final class MainActivity extends Activity {
         } catch (Exception ex) {
             message(errorMessage(ex));
         }
+    }
+
+    private boolean isDraftSource(Library.Entry entry) {
+        if (draft == null || draft.original == null) return false;
+        return draft.original.path != null ? draft.original.path.equals(entry.path)
+            : draft.original.filename.equals(entry.filename) && !scan.duplicates.contains(entry.filename);
     }
 
     private void draftInProgress(Runnable resume) {
@@ -648,14 +687,7 @@ public final class MainActivity extends Activity {
         Training.Movement last = previous(movement.name, workout.date);
         if (last != null && !last.sets.isEmpty()) {
             List<String> summary = new ArrayList<>();
-            for (Training.Set set : last.sets) {
-                if (set.mode.weighted) {
-                    String load = set.mode == Training.Mode.EXTERNAL ? "" : set.mode.label + " ";
-                    summary.add(load + set.kg + " kg × " + set.reps);
-                } else {
-                    summary.add(set.mode.label + " × " + set.reps);
-                }
-            }
+            for (Training.Set set : last.sets) summary.add(describeSet(set));
             ui.add(card, ui.text("上次 " + last.sets.size() + " 组  ·  " + String.join("，", summary),
                 13, ui.secondary, false), 3);
         }
@@ -686,6 +718,12 @@ public final class MainActivity extends Activity {
         }
         ui.add(card, actions, 12);
         return card;
+    }
+
+    private static String describeSet(Training.Set set) {
+        if (!set.mode.weighted) return set.mode.label + " × " + set.reps;
+        String load = set.mode == Training.Mode.EXTERNAL ? "" : set.mode.label + " ";
+        return load + set.kg + " kg × " + set.reps;
     }
 
     private LinearLayout setRow(Training.Movement movement, Training.Set set, int index) {
@@ -746,7 +784,7 @@ public final class MainActivity extends Activity {
     private Training.Movement previous(String name, LocalDate date) {
         for (Library.Entry entry : scan.entries) {
             if (!entry.workout.date.isBefore(date)) continue;
-            if (draft != null && draft.original != null && draft.original.filename.equals(entry.filename)) continue;
+            if (isDraftSource(entry)) continue;
             for (Training.Movement movement : entry.workout.movements) {
                 if (movement.name.equals(name) && !movement.sets.isEmpty()) return movement;
             }
@@ -1374,7 +1412,8 @@ public final class MainActivity extends Activity {
         work(() -> {
             Library library = new Library(this, tree);
             Map<LocalDate, Training.Workout> existing = new HashMap<>();
-            for (Library.Entry entry : library.scan().entries) {
+            Library.Scan current = library.scan();
+            for (Library.Entry entry : current.entries) {
                 existing.put(entry.workout.date, entry.workout);
             }
             List<String> problems = new ArrayList<>();
@@ -1394,6 +1433,9 @@ public final class MainActivity extends Activity {
                 for (Training.Workout workout : workouts) {
                     try {
                         String output = Markdown.write(workout);
+                        if (current.duplicates.contains(workout.filename())) {
+                            throw new IOException("当天有多份训练文件，请先处理同日记录");
+                        }
                         Training.Workout sameDay = existing.get(workout.date);
                         if (sameDay != null) {
                             if (!output.equals(Markdown.write(sameDay))) {
@@ -1448,13 +1490,18 @@ public final class MainActivity extends Activity {
     }
 
     private void showText(String title, String content, boolean monospace) {
+        dialog().setTitle(title).setView(scrollableText(content, monospace))
+            .setPositiveButton("关闭", null).show();
+    }
+
+    private ScrollView scrollableText(String content, boolean monospace) {
         ScrollView container = new ScrollView(this);
         TextView text = ui.text(content, 14, ui.text, false);
         if (monospace) text.setTypeface(android.graphics.Typeface.MONOSPACE);
         text.setTextIsSelectable(true);
         ui.padding(text, 20, 12, 20, 18);
         container.addView(text);
-        dialog().setTitle(title).setView(container).setPositiveButton("关闭", null).show();
+        return container;
     }
 
     private void showError(String title, Exception ex) {

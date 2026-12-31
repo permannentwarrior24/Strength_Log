@@ -101,7 +101,8 @@ final class AppState {
         JSONObject entry = json.optJSONObject("original");
         if (entry != null) {
             String content = entry.getString("text");
-            original = new Library.Entry(entry.getString("filename"), null, content, Markdown.read(content));
+            original = new Library.Entry(entry.getString("filename"), entry.optString("path", null),
+                content, Markdown.read(content));
         }
         return new Draft(Training.Workout.fromJson(json.getJSONObject("workout")), original,
             json.optString("directory", ""));
@@ -111,7 +112,7 @@ final class AppState {
         JSONObject json = new JSONObject().put("workout", draft.workout.json()).put("directory", draft.directory);
         if (draft.original != null) {
             json.put("original", new JSONObject().put("filename", draft.original.filename)
-                .put("text", draft.original.text));
+                .put("path", draft.original.path).put("text", draft.original.text));
         }
         FileOutputStream stream = draftFile.startWrite();
         try {
