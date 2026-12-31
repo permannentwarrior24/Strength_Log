@@ -4,6 +4,15 @@
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">true</item>
-        <item name="android:colorAccent">#326344</item>
+        <item name="android:colorAccent">#026FA8</item>
+        <item name="android:windowBackground">#EAF5FC</item>
+    </style>
+
+    <style name="AppDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#38BDF8</item>
+    </style>
+
+    <style name="AppDialogLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#026FA8</item>
     </style>
 </resources>

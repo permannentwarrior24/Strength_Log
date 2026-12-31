@@ -26,14 +26,14 @@ final class Ui {
     Ui(Activity activity, boolean dark) {
         this.activity = activity;
         this.dark = dark;
-        background = color(dark ? "#131A16" : "#F4F5EF");
-        surface = color(dark ? "#1C2720" : "#FFFFFF");
-        text = color(dark ? "#F0F5EF" : "#17281D");
-        secondary = color(dark ? "#A7BBAD" : "#526659");
-        line = color(dark ? "#374A3D" : "#DEE5DA");
-        accent = color(dark ? "#A5D5B1" : "#2F6241");
-        onAccent = color(dark ? "#142D1E" : "#FFFFFF");
-        soft = color(dark ? "#273A2D" : "#E6EFE4");
+        background = color(dark ? "#000000" : "#EAF5FC");
+        surface = color(dark ? "#000000" : "#FFFFFF");
+        text = color(dark ? "#EAF6FE" : "#102A3B");
+        secondary = color(dark ? "#9BC4DC" : "#4A6B7E");
+        line = color(dark ? "#1E3D52" : "#CDE5F3");
+        accent = color(dark ? "#38BDF8" : "#026FA8");
+        onAccent = color(dark ? "#001C2C" : "#FFFFFF");
+        soft = color(dark ? "#0A2434" : "#DFF1FB");
         alert = color(dark ? "#FFB6A9" : "#A03930");
     }
 
@@ -85,7 +85,7 @@ final class Ui {
         view.setGravity(Gravity.CENTER);
         view.setMinHeight(dp(48));
         padding(view, 10, 6, 10, 6);
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(dark ? 0x20FFFFFF : 0x25002812),
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(dark ? 0x20FFFFFF : 0x180269A8),
             shape(fill, fill == surface ? line : Color.TRANSPARENT, 12), null));
         view.setFocusable(true);
         view.setOnClickListener(v -> action.run());

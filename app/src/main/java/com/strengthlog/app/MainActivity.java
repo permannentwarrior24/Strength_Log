@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
@@ -151,14 +152,15 @@ public final class MainActivity extends Activity {
         String theme = state.prefs.getString("theme", "系统");
         ui = new Ui(this, "深色".equals(theme) || ("系统".equals(theme) && systemDark()));
         getWindow().setStatusBarColor(ui.background);
-        getWindow().setNavigationBarColor(ui.surface);
+        getWindow().setNavigationBarColor(ui.background);
+        getWindow().setBackgroundDrawable(new ColorDrawable(ui.background));
         getWindow().getDecorView().setSystemUiVisibility(ui.dark ? 0 :
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
     private AlertDialog.Builder dialog() {
         return new AlertDialog.Builder(new ContextThemeWrapper(this, ui.dark
-            ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert));
+            ? R.style.AppDialog : R.style.AppDialogLight));
     }
 
     private void navigate(Page destination) {
@@ -965,7 +967,7 @@ public final class MainActivity extends Activity {
 
     private void chooseDate(LocalDate date, Consumer<LocalDate> result) {
         if (getCurrentFocus() instanceof EditText) hideKeyboard();
-        int theme = ui.dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert;
+        int theme = ui.dark ? R.style.AppDialog : R.style.AppDialogLight;
         new DatePickerDialog(this, theme, (picker, y, m, d) -> result.accept(LocalDate.of(y, m + 1, d)),
             date.getYear(), date.getMonthValue() - 1, date.getDayOfMonth()).show();
     }
