@@ -91,7 +91,7 @@ final class GitHubSync {
             String key = deletionKey(tree.toString(), repository, prefs.getString("github_branch", ""),
                 prefs.getString("github_folder", ""));
             JSONObject deletions = new JSONObject(prefs.getString(key, "{}"));
-            deletions.put(entry.filename, blobId(entry.text) + ":" + UUID.randomUUID());
+            deletions.put(entry.path, blobId(entry.text) + ":" + UUID.randomUUID());
             put(prefs, key, deletions.toString());
         }
     }
@@ -128,15 +128,17 @@ final class GitHubSync {
 
             for (Library.Entry entry : scan.entries) {
                 if (scan.duplicates.contains(entry.filename)) continue;
+                String path = entry.path;
                 String local = blobId(entry.text);
-                Remote remote = remoteFiles.get(entry.filename);
-                String known = baseline.optString(entry.filename, "");
+                Remote remote = remoteFiles.get(path);
+                String known = baseline.optString(path, baseline.optString(entry.filename, ""));
                 if (remote != null && remote.regularFile && local.equals(remote.sha)) {
-                    baseline.put(entry.filename, local);
+                    baseline.remove(entry.filename);
+                    baseline.put(path, local);
                 } else if (remote == null ? known.isEmpty() : remote.regularFile && remote.sha.equals(known)) {
-                    pending.add(new Change(entry.filename, entry.text, local));
+                    pending.add(new Change(path, entry.text, local));
                 } else {
-                    conflicts.add(entry.filename);
+                    conflicts.add(path);
                 }
             }
 
@@ -147,7 +149,7 @@ final class GitHubSync {
             Set<String> completedDeletions = new HashSet<>();
             for (Iterator<String> keys = deletions.keys(); keys.hasNext();) {
                 String name = keys.next();
-                if (scan.filenames.contains(name)) continue;
+                if (scan.paths.contains(name) || (!name.contains("/") && scan.filenames.contains(name))) continue;
                 Remote remote = remoteFiles.get(name);
                 String known = baseline.optString(name, "");
                 if (remote == null) {
@@ -227,8 +229,8 @@ final class GitHubSync {
 
     private Map<String, Remote> remoteFiles(String rootTree) throws Exception {
         String sha = rootTree;
-        JSONArray items = readTree(sha);
         if (!config.folder.isEmpty()) {
+            JSONArray items = readTree(sha);
             for (String part : config.folder.split("/")) {
                 JSONObject child = null;
                 for (int i = 0; i < items.length(); i++) {
@@ -246,11 +248,14 @@ final class GitHubSync {
                 items = readTree(sha);
             }
         }
+        JSONObject tree = get("/git/trees/" + sha + "?recursive=1");
+        if (tree.optBoolean("truncated")) throw new IOException("GitHub 目录条目过多，请选择较小的仓库目录");
+        JSONArray items = tree.getJSONArray("tree");
         Map<String, Remote> files = new LinkedHashMap<>();
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.getJSONObject(i);
-            boolean file = "blob".equals(item.getString("type"))
-                && ("100644".equals(item.getString("mode")) || "100755".equals(item.getString("mode")));
+            if (!"blob".equals(item.getString("type"))) continue;
+            boolean file = "100644".equals(item.getString("mode")) || "100755".equals(item.getString("mode"));
             files.put(item.getString("path"), new Remote(item.getString("sha"), file));
         }
         return files;

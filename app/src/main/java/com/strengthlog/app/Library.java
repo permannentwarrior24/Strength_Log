@@ -86,6 +86,7 @@ final class Library {
     static final class Scan {
         final List<Entry> entries = new ArrayList<>();
         final Set<String> filenames = new HashSet<>();
+        final Set<String> paths = new HashSet<>();
         final Set<String> duplicates = new HashSet<>();
         final Map<String, String> errors = new LinkedHashMap<>();
     }
@@ -110,6 +111,7 @@ final class Library {
                 String name = item.getKey();
                 if (item.getValue().size() > 1) scan.duplicates.add(name);
                 for (LocalFile file : item.getValue()) {
+                    scan.paths.add(file.path());
                     try {
                         String content = read(resolver, file.uri);
                         Training.Workout workout = Markdown.read(content);
