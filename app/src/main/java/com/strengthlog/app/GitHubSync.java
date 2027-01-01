@@ -126,12 +126,29 @@ final class GitHubSync {
             String tree = api.get("/git/commits/" + head).getJSONObject("tree").getString("sha");
             Map<String, Remote> remoteFiles = api.remoteFiles(tree);
 
+            List<String> legacyBaseline = new ArrayList<>();
+            for (Iterator<String> keys = baseline.keys(); keys.hasNext();) {
+                String name = keys.next();
+                if (!name.contains("/")) legacyBaseline.add(name);
+            }
+            for (String name : legacyBaseline) {
+                String oldSha = baseline.optString(name, "");
+                if (name.length() >= 5) {
+                    String yearPath = name.substring(0, 4) + "/" + name;
+                    Remote candidate = remoteFiles.get(yearPath);
+                    if (candidate != null && candidate.regularFile && candidate.sha.equals(oldSha)) {
+                        baseline.put(yearPath, oldSha);
+                    }
+                }
+                baseline.remove(name);
+            }
+
             for (Library.Entry entry : scan.entries) {
                 if (scan.duplicates.contains(entry.filename)) continue;
                 String path = entry.path;
                 String local = blobId(entry.text);
                 Remote remote = remoteFiles.get(path);
-                String known = baseline.optString(path, baseline.optString(entry.filename, ""));
+                String known = baseline.optString(path, "");
                 if (remote != null && remote.regularFile && local.equals(remote.sha)) {
                     baseline.remove(entry.filename);
                     baseline.put(path, local);
