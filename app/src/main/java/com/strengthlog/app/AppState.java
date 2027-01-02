@@ -24,6 +24,8 @@ final class AppState {
     final SharedPreferences prefs;
     final Set<String> exercises = new LinkedHashSet<>();
     final Map<UUID, Training.Template> templates = new LinkedHashMap<>();
+    final Map<String, String> defaultExerciseCategories;
+    Map<String, String> exerciseCategories;
     private final AtomicFile draftFile;
 
     static final class Draft {
@@ -38,8 +40,10 @@ final class AppState {
         }
     }
 
-    AppState(Context context) throws JSONException {
+    AppState(Context context) throws JSONException, IOException {
         prefs = preferences(context);
+        defaultExerciseCategories = ExerciseCategories.defaults(context);
+        loadExerciseCategories();
         draftFile = new AtomicFile(new File(context.getFilesDir(), "draft.json"));
         JSONArray catalog = new JSONArray(prefs.getString("exercises", "[]"));
         Map<String, String> legacyNames = new LinkedHashMap<>();
@@ -79,13 +83,25 @@ final class AppState {
     }
 
     void persistCatalog() throws JSONException, IOException {
+        persistCatalog(null);
+    }
+
+    void loadExerciseCategories() throws JSONException {
+        exerciseCategories = ExerciseCategories.read(prefs, ExerciseCategories.PREF_KEY, defaultExerciseCategories);
+    }
+
+    void persistCatalog(Map<String, String> categories) throws JSONException, IOException {
         JSONArray list = new JSONArray();
         for (String exercise : exercises) list.put(exercise);
         JSONArray saved = new JSONArray();
         for (Training.Template template : templates.values()) saved.put(template.json());
-        if (!prefs.edit().putString("exercises", list.toString()).putString("templates", saved.toString()).commit()) {
+        SharedPreferences.Editor edit = prefs.edit()
+            .putString("exercises", list.toString()).putString("templates", saved.toString());
+        if (categories != null) edit.putString(ExerciseCategories.PREF_KEY, ExerciseCategories.json(categories));
+        if (!edit.commit()) {
             throw new IOException("无法保存动作和模板");
         }
+        if (categories != null) exerciseCategories = categories;
     }
 
     Draft readDraft() throws IOException, JSONException {

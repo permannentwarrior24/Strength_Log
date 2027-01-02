@@ -19,6 +19,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -35,6 +36,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -70,6 +74,8 @@ public final class MainActivity extends Activity {
     private TextView draftCount;
     private TextView draftStatus;
     private TextView syncStatus;
+    private ExerciseBrowser exerciseManager;
+    private ExerciseBrowser exercisePicker;
     private LinearLayout historyItems;
     private LinearLayout calendarBody;
     private String query = "";
@@ -82,6 +88,15 @@ public final class MainActivity extends Activity {
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener = (prefs, key) -> {
         if ("github_status".equals(key) && syncStatus != null) {
             syncStatus.setText(prefs.getString(key, "尚未同步"));
+        }
+        if (ExerciseCategories.PREF_KEY.equals(key)) {
+            try {
+                state.loadExerciseCategories();
+                if (page == Page.EXERCISES && exerciseManager != null) exerciseManager.refresh();
+                if (exercisePicker != null) exercisePicker.refresh();
+            } catch (Exception ex) {
+                message("动作分类读取失败：" + errorMessage(ex));
+            }
         }
     };
 
@@ -173,6 +188,7 @@ public final class MainActivity extends Activity {
         syncStatus = null;
         historyItems = null;
         calendarBody = null;
+        exerciseManager = null;
         focusReps = null;
         root = ui.column();
         root.setBackgroundColor(ui.background);
@@ -621,11 +637,15 @@ public final class MainActivity extends Activity {
         ui.add(metadata, fields, 6);
         ui.add(body, metadata, 14);
 
-        LinearLayout heading = ui.row();
         draftCount = ui.text("", 19, ui.text, true);
         updateEditorCount();
-        ui.weight(heading, draftCount, 0);
-        ui.width(heading, secondary("+ 添加动作", () -> pickExercise(exercise -> {
+        ui.add(body, draftCount, 16);
+
+        for (Training.Movement movement : workout.movements) ui.add(body, movementCard(workout, movement), 10);
+        if (workout.movements.isEmpty()) {
+            ui.add(body, ui.text("添加一个动作后即可记录重量和次数。", 14, ui.secondary, false), 3);
+        }
+        ui.add(body, secondary("+ 添加动作", () -> pickExercise(exercise -> {
             if (workout.movements.stream().anyMatch(item -> item.name.equals(exercise))) {
                 message("这个动作已在本次训练中，可以继续添加训练组");
                 return;
@@ -633,13 +653,7 @@ public final class MainActivity extends Activity {
             Training.Movement movement = newMovement(exercise, workout.date);
             workout.movements.add(movement);
             refreshEditor();
-        })), 108);
-        ui.add(body, heading, 16);
-
-        for (Training.Movement movement : workout.movements) ui.add(body, movementCard(workout, movement), 10);
-        if (workout.movements.isEmpty()) {
-            ui.add(body, ui.text("添加一个动作后即可记录重量和次数。", 14, ui.secondary, false), 3);
-        }
+        })), 12);
         section("感受与备注", 22);
         EditText notes = ui.field("记录训练感受、下次注意事项…", workout.notes, MULTILINE, true);
         notes.setContentDescription("感受与备注");
@@ -1097,123 +1111,254 @@ public final class MainActivity extends Activity {
 
     private void exercises() {
         internalHeader("动作管理", () -> show(Page.TEMPLATES));
-        ui.add(body, primary("+ 新建动作", () -> createExercise("", item -> show(Page.EXERCISES))), 15);
-        EditText filter = ui.field("搜索动作名称", "", TEXT, false);
-        filter.setContentDescription("搜索动作名称");
-        ui.add(body, filter, 10);
-        LinearLayout list = ui.column();
-        ui.add(body, list, 5);
-        renderExerciseCatalog(list, "");
-        Ui.watch(filter, term -> renderExerciseCatalog(list, term));
+        ui.add(body, primary("+ 新建动作", () -> editExercise(null, "", exerciseManager.category(), item -> {})), 15);
+        exerciseManager = new ExerciseBrowser(body, true,
+            item -> editExercise(item, item, state.exerciseCategories.getOrDefault(item, ""), saved -> {}));
     }
 
-    private void renderExerciseCatalog(LinearLayout list, String term) {
-        list.removeAllViews();
-        for (String item : matchingExercises(term)) {
-            LinearLayout card = ui.card();
-            LinearLayout heading = ui.row();
-            ui.weight(heading, ui.text(item, 17, ui.text, true), 0);
-            TextView rename = ui.button("改名", ui.surface, ui.accent, () ->
-                askText("修改动作名称", "动作名称", item, value -> renameExercise(item, value)));
-            ui.width(heading, rename, 56);
-            ui.add(card, heading, 0);
-            ui.add(list, card, 9);
-        }
-        if (list.getChildCount() == 0) ui.add(list, ui.text("未找到动作", 14, ui.secondary, false), 10);
+    private Set<String> exerciseNames() {
+        Set<String> names = new TreeSet<>(state.exercises);
+        names.addAll(state.exerciseCategories.keySet());
+        for (Training.Template template : state.templates.values()) names.addAll(template.exercises);
+        return names;
     }
 
-    private void renameExercise(String before, String value) {
-        String name = Training.singleLine(value);
-        if (name.isEmpty()) {
-            message("请输入动作名称");
-            return;
+    private List<String> exerciseCategoryOptions() {
+        Set<String> custom = new TreeSet<>(state.exerciseCategories.values());
+        custom.remove("");
+        custom.removeAll(ExerciseCategories.BUILT_IN);
+        List<String> categories = new ArrayList<>(ExerciseCategories.BUILT_IN);
+        categories.addAll(custom);
+        return categories;
+    }
+
+    private final class ExerciseBrowser {
+        private final EditText filter;
+        private final HorizontalScrollView tabs;
+        private final LinearLayout tabRow;
+        private final LinearLayout list;
+        private final boolean manage;
+        private final Consumer<String> select;
+        private String selected = ExerciseCategories.ALL;
+
+        ExerciseBrowser(LinearLayout panel, boolean manage, Consumer<String> select) {
+            this.manage = manage;
+            this.select = select;
+            filter = ui.field("搜索动作名称", "", TEXT, false);
+            filter.setContentDescription("搜索动作名称");
+            ui.add(panel, filter, 9);
+            tabs = new HorizontalScrollView(MainActivity.this);
+            tabs.setHorizontalScrollBarEnabled(false);
+            tabRow = ui.row();
+            tabs.addView(tabRow);
+            ui.add(panel, tabs, 8);
+            list = ui.column();
+            if (manage) {
+                ui.add(panel, list, 3);
+            } else {
+                ScrollView results = new ScrollView(MainActivity.this);
+                results.addView(list);
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(246), 1);
+                params.topMargin = ui.dp(4);
+                panel.addView(results, params);
+            }
+            Ui.watch(filter, value -> {
+                renderList();
+                scrollToFirstResult();
+            });
+            refresh();
         }
-        if (name.equals(before)) return;
-        if (state.exercises.contains(name)) {
-            message("已有同名动作");
-            return;
+
+        String category() {
+            return selected.equals(ExerciseCategories.ALL) || selected.equals(ExerciseCategories.UNCATEGORIZED)
+                ? "" : selected;
         }
-        state.exercises.remove(before);
-        state.exercises.add(name);
-        for (Training.Template template : state.templates.values()) {
-            java.util.Collections.replaceAll(template.exercises, before, name);
-        }
-        if (saveCatalog()) {
-            if (draft != null) {
-                for (Training.Movement movement : draft.workout.movements) {
-                    if (movement.name.equals(before)) movement.name = name;
+
+        void refresh() {
+            List<String> categories = exerciseCategoryOptions();
+            categories.add(0, ExerciseCategories.ALL);
+            categories.add(ExerciseCategories.UNCATEGORIZED);
+            if (!categories.contains(selected)) selected = ExerciseCategories.ALL;
+
+            int position = tabs.getScrollX();
+            tabRow.removeAllViews();
+            for (String category : categories) {
+                boolean active = category.equals(selected);
+                TextView tab = active ? primary(category, () -> selectTab(category))
+                    : secondary(category, () -> selectTab(category));
+                tab.setSelected(active);
+                if (tabRow.getChildCount() > 0) {
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    params.leftMargin = ui.dp(6);
+                    tabRow.addView(tab, params);
+                } else {
+                    tabRow.addView(tab);
                 }
-                persistDraft();
             }
-            show(Page.EXERCISES);
-        } else {
-            state.exercises.remove(name);
-            state.exercises.add(before);
-            for (Training.Template template : state.templates.values()) {
-                java.util.Collections.replaceAll(template.exercises, name, before);
-            }
+            tabs.post(() -> tabs.scrollTo(position, 0));
+            renderList();
         }
-    }
 
-    private List<String> matchingExercises(String query) {
-        String term = query.trim().toLowerCase(Locale.ROOT);
-        List<String> list = new ArrayList<>();
-        for (String item : state.exercises) {
-            if (item.toLowerCase(Locale.ROOT).contains(term)) list.add(item);
+        private void selectTab(String category) {
+            if (category.equals(selected)) return;
+            selected = category;
+            refresh();
+            scrollToFirstResult();
         }
-        list.sort(String::compareTo);
-        return list;
+
+        private void scrollToFirstResult() {
+            if (list.getParent() instanceof ScrollView results) results.scrollTo(0, 0);
+        }
+
+        private void renderList() {
+            String term = filter.getText().toString().trim().toLowerCase(Locale.ROOT);
+            list.removeAllViews();
+            for (String item : exerciseNames()) {
+                String category = state.exerciseCategories.getOrDefault(item, "");
+                String label = category.isEmpty() ? ExerciseCategories.UNCATEGORIZED : category;
+                if (!selected.equals(ExerciseCategories.ALL) && !selected.equals(label)) continue;
+                if (!item.toLowerCase(Locale.ROOT).contains(term)) continue;
+                if (manage) {
+                    LinearLayout card = ui.card();
+                    LinearLayout row = ui.row();
+                    LinearLayout details = ui.column();
+                    ui.add(details, ui.text(item, 17, ui.text, true), 0);
+                    ui.add(details, ui.text(label, 13, ui.secondary, false), 4);
+                    ui.weight(row, details, 0);
+                    TextView edit = ui.button("编辑", ui.surface, ui.accent, () -> select.accept(item));
+                    edit.setContentDescription("编辑动作 " + item);
+                    ui.width(row, edit, 56);
+                    ui.add(card, row, 0);
+                    ui.add(list, card, 9);
+                } else {
+                    ui.add(list, ui.button(item, ui.surface, ui.text, () -> select.accept(item)), 5);
+                }
+            }
+            if (list.getChildCount() == 0) ui.add(list, ui.text("未找到动作", 14, ui.secondary, false), 10);
+        }
     }
 
     private void pickExercise(Consumer<String> selection) {
+        hideKeyboard();
         LinearLayout panel = ui.column();
         ui.padding(panel, 18, 4, 18, 0);
-        EditText filter = ui.field("搜索或输入新动作", "", TEXT, false);
-        ui.add(panel, filter, 9);
-        TextView add = secondary("+ 新建动作", () -> {});
-        ui.add(panel, add, 8);
-        ScrollView results = new ScrollView(this);
-        LinearLayout list = ui.column();
-        results.addView(list);
-        panel.addView(results, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(246)));
-
-        AlertDialog picker = dialog().setTitle("添加训练动作").setView(panel).setNegativeButton("取消", null).create();
-        Consumer<String> update = value -> {
-            list.removeAllViews();
-            for (String item : matchingExercises(value)) {
-                ui.add(list, ui.button(item, ui.surface, ui.text, () -> {
-                    picker.dismiss();
-                    selection.accept(item);
-                }), 5);
-            }
-            if (list.getChildCount() == 0) {
-                ui.add(list, ui.text("没有匹配的动作，可以添加自定义动作。", 14, ui.secondary, false), 11);
-            }
-        };
-        add.setOnClickListener(v -> {
+        panel.setFocusableInTouchMode(true);
+        AlertDialog picker = dialog().setTitle("添加训练动作").setView(panel)
+            .setNegativeButton("取消", null)
+            .setNeutralButton("+ 新建动作", null).create();
+        ExerciseBrowser browser = new ExerciseBrowser(panel, false, item -> {
             picker.dismiss();
-            createExercise(filter.getText().toString(), selection);
+            selection.accept(item);
         });
-        Ui.watch(filter, update);
-        update.accept("");
-        picker.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        exercisePicker = browser;
+        picker.setOnDismissListener(d -> exercisePicker = null);
+        panel.requestFocus();
+        picker.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         picker.show();
+        picker.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            picker.dismiss();
+            editExercise(null, browser.filter.getText().toString(), browser.category(), selection);
+        });
     }
 
-    private void createExercise(String initial, Consumer<String> result) {
-        askText("新建动作", "动作名称", initial, value -> {
-            String name = Training.singleLine(value);
+    private void editExercise(String before, String initial, String initialCategory, Consumer<String> result) {
+        LinearLayout panel = ui.column();
+        ui.padding(panel, 18, 4, 18, 8);
+        panel.setFocusableInTouchMode(true);
+        ui.add(panel, ui.text("动作名称", 13, ui.secondary, true), 8);
+        EditText field = ui.field("动作名称", initial, TEXT, false);
+        field.setContentDescription("动作名称");
+        ui.add(panel, field, 4);
+        ui.add(panel, ui.text("动作分类", 13, ui.secondary, true), 10);
+        String[] category = {initialCategory};
+        TextView choice = secondary(initialCategory.isEmpty() ? ExerciseCategories.UNCATEGORIZED : initialCategory,
+            () -> {});
+        choice.setOnClickListener(v -> chooseExerciseCategory(category[0], value -> {
+            category[0] = value;
+            choice.setText(value.isEmpty() ? ExerciseCategories.UNCATEGORIZED : value);
+        }));
+        ui.add(panel, choice, 4);
+        AlertDialog editor = dialog().setTitle(before == null ? "新建动作" : "编辑动作").setView(panel)
+            .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        panel.requestFocus();
+        editor.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        editor.show();
+        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name = Training.singleLine(field.getText().toString());
             if (name.isEmpty()) {
                 message("请输入动作名称");
                 return;
             }
-            if (!state.exercises.add(name)) {
-                result.accept(name);
-                return;
-            }
-            if (saveCatalog()) result.accept(name);
-            else state.exercises.remove(name);
+            if (!saveExercise(before, name, category[0])) return;
+            editor.dismiss();
+            result.accept(name);
         });
+    }
+
+    private void chooseExerciseCategory(String selected, Consumer<String> result) {
+        List<String> options = exerciseCategoryOptions();
+        options.add(ExerciseCategories.UNCATEGORIZED);
+        String active = selected.isEmpty() ? ExerciseCategories.UNCATEGORIZED : selected;
+        dialog().setTitle("动作分类").setSingleChoiceItems(options.toArray(new String[0]), options.indexOf(active),
+            (d, i) -> {
+                d.dismiss();
+                String label = options.get(i);
+                result.accept(label.equals(ExerciseCategories.UNCATEGORIZED) ? "" : label);
+            }).setNegativeButton("取消", null)
+            .setNeutralButton("新建分类", (d, w) -> askText("新建分类", "分类名称", "", value -> {
+                String category = Training.singleLine(value);
+                if (category.isEmpty() || !ExerciseCategories.validCategory(category)) {
+                    message("请输入有效的分类名称");
+                    return;
+                }
+                result.accept(category);
+            })).show();
+    }
+
+    private boolean saveExercise(String before, String name, String category) {
+        boolean renamed = before != null && !before.equals(name);
+        synchronized (ExerciseCategories.class) {
+            boolean renameApplied = false;
+            boolean wasInCatalog = false;
+            try {
+                state.loadExerciseCategories();
+                if (!name.equals(before) && exerciseNames().contains(name)) {
+                    message("已有同名动作");
+                    return false;
+                }
+                Map<String, String> categories = new TreeMap<>(state.exerciseCategories);
+                if (renamed) {
+                    wasInCatalog = state.exercises.remove(before);
+                    categories.remove(before);
+                    for (Training.Template template : state.templates.values()) {
+                        java.util.Collections.replaceAll(template.exercises, before, name);
+                    }
+                    renameApplied = true;
+                }
+                categories.put(name, category);
+                state.persistCatalog(categories);
+            } catch (Exception ex) {
+                if (renameApplied) {
+                    if (wasInCatalog) state.exercises.add(before);
+                    for (Training.Template template : state.templates.values()) {
+                        java.util.Collections.replaceAll(template.exercises, name, before);
+                    }
+                }
+                message("动作保存失败：" + errorMessage(ex));
+                return false;
+            }
+        }
+        if (renamed && draft != null) {
+            for (Training.Movement movement : draft.workout.movements) {
+                if (movement.name.equals(before)) movement.name = name;
+            }
+            persistDraft();
+        }
+        SyncJob.schedule(this);
+        return true;
     }
 
     private boolean saveCatalog() {

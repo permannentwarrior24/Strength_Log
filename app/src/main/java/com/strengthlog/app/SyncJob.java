@@ -18,8 +18,7 @@ public final class SyncJob extends JobService {
     static void schedule(Context context) {
         SharedPreferences prefs = AppState.preferences(context);
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (!prefs.getBoolean("github_auto", false) || !prefs.contains("github_encrypted_token")
-            || prefs.getString("directory", "").isEmpty()) {
+        if (!prefs.getBoolean("github_auto", false) || !prefs.contains("github_encrypted_token")) {
             scheduler.cancel(JOB_ID);
             return;
         }

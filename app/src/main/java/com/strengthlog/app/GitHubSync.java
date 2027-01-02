@@ -3,6 +3,7 @@ package com.strengthlog.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.util.Base64;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -23,11 +24,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 
 final class GitHubSync {
     private static final String TOMBSTONES = "github_deletions:";
     private static final String BASELINE = "github_baseline:";
+    private static final String CATEGORY_BASELINE = "github_category_baseline:";
     private static final int MAX_BATCH_BYTES = 2 * 1024 * 1024;
     private static final Object SYNC_LOCK = new Object();
     private static final Object DELETION_LOCK = new Object();
@@ -82,6 +85,12 @@ final class GitHubSync {
 
     private record Remote(String sha, boolean regularFile) {}
     private record Change(String name, String content, String sha) {}
+    private record CategorySync(String baselineKey, Map<String, String> defaults,
+        Map<String, String> local, Map<String, String> merged, Change upload, String issue) {
+        void finish(SharedPreferences prefs) throws Exception {
+            ExerciseCategories.finishSync(prefs, baselineKey, defaults, local, merged);
+        }
+    }
 
     static void recordDeletion(Context context, Uri tree, Library.Entry entry) throws Exception {
         SharedPreferences prefs = AppState.preferences(context);
@@ -101,8 +110,8 @@ final class GitHubSync {
             SharedPreferences prefs = AppState.preferences(context);
             String directory = prefs.getString("directory", "");
             Config config = Config.load(context);
-            if (directory.isEmpty() || config.token.isEmpty()) {
-                throw new IllegalArgumentException("请先选择本地目录，并填写 GitHub 访问令牌");
+            if (config.token.isEmpty()) {
+                throw new IllegalArgumentException("请先填写 GitHub 访问令牌");
             }
             GitHubSync api = new GitHubSync(config);
             JSONObject repository = api.get("");
@@ -111,8 +120,8 @@ final class GitHubSync {
             }
             String branch = config.branch.isEmpty()
                 ? repository.getString("default_branch") : config.branch;
-            Library library = new Library(context, Uri.parse(directory));
-            Library.Scan scan = library.scan();
+            Library.Scan scan = directory.isEmpty() ? new Library.Scan()
+                : new Library(context, Uri.parse(directory)).scan();
             String ref = "/git/ref/heads/" + encodePath(branch);
             String key = BASELINE + directory + "|" + config.repository + "|" + branch + "|" + config.folder;
             JSONObject baseline = new JSONObject(prefs.getString(key, "{}"));
@@ -120,11 +129,17 @@ final class GitHubSync {
 
             List<Change> pending = new ArrayList<>();
             Set<String> conflicts = new HashSet<>(scan.duplicates);
-            if (scan.filenames.isEmpty() && !prefs.contains(deletionKey)) return "暂无记录需要同步";
-
             String head = api.get(ref).getJSONObject("object").getString("sha");
             String tree = api.get("/git/commits/" + head).getJSONObject("tree").getString("sha");
             Map<String, Remote> remoteFiles = api.remoteFiles(tree);
+            CategorySync categories = api.planCategories(context, prefs, branch,
+                remoteFiles.get(ExerciseCategories.FILE_NAME));
+            if (categories.upload != null) {
+                pending.add(categories.upload);
+            } else if (categories.issue.isEmpty()) {
+                checkTarget(prefs, directory, config);
+                categories.finish(prefs);
+            }
 
             List<String> legacyBaseline = new ArrayList<>();
             for (Iterator<String> keys = baseline.keys(); keys.hasNext();) {
@@ -201,22 +216,22 @@ final class GitHubSync {
                 }
                 tree = api.call("POST", "/git/trees",
                     new JSONObject().put("base_tree", tree).put("tree", changes)).getString("sha");
-                String commit = api.call("POST", "/git/commits", new JSONObject()
-                    .put("message", "同步 Strength Log 训练记录")
-                    .put("tree", tree).put("parents", new JSONArray().put(head))).getString("sha");
-                if (Thread.currentThread().isInterrupted()) throw new IOException("同步已暂停");
-                if (!directory.equals(prefs.getString("directory", ""))
-                    || !config.repository.equals(prefs.getString("github_repo", ""))
-                    || !config.branch.equals(prefs.getString("github_branch", ""))
-                    || !config.folder.equals(prefs.getString("github_folder", ""))) {
-                    throw new IllegalArgumentException("同步设置已变更，请重新同步");
+                String message = "同步 Strength Log 训练记录";
+                if (pending.get(count).name.equals(ExerciseCategories.FILE_NAME)) {
+                    message = end == count + 1 ? "同步 Strength Log 动作分类" : "同步 Strength Log 动作分类和训练记录";
                 }
+                String commit = api.call("POST", "/git/commits", new JSONObject()
+                    .put("message", message)
+                    .put("tree", tree).put("parents", new JSONArray().put(head))).getString("sha");
+                checkTarget(prefs, directory, config);
                 api.call("PATCH", "/git/refs/heads/" + encodePath(branch),
                     new JSONObject().put("sha", commit).put("force", false));
                 head = commit;
                 for (; count < end; count++) {
                     Change change = pending.get(count);
-                    if (change.sha == null) {
+                    if (change.name.equals(ExerciseCategories.FILE_NAME)) {
+                        categories.finish(prefs);
+                    } else if (change.sha == null) {
                         baseline.remove(change.name);
                         completedDeletions.add(change.name);
                     } else baseline.put(change.name, change.sha);
@@ -225,11 +240,15 @@ final class GitHubSync {
             }
             clearDeletions(prefs, deletionKey, deletions, completedDeletions);
 
-            String result = count == 0 ? "已是最新" : "已同步 " + count + " 个文件";
+            String result = "已是最新";
+            if (count > 0) result = "已同步 " + count + " 个文件";
+            else if (!categories.issue.isEmpty() || !conflicts.isEmpty()) result = "同步检查完成";
             if (!conflicts.isEmpty()) {
                 result += "。有 " + conflicts.size() + " 个同名文件或远端改动待处理：" + conflicts.iterator().next();
             }
             if (!scan.errors.isEmpty()) result += "。跳过 " + scan.errors.size() + " 个无法读取的文件";
+            if (!categories.issue.isEmpty()) result += "。" + categories.issue;
+            else if (!categories.local.equals(categories.merged)) result += "。已更新本地动作分类";
             return result;
         }
     }
@@ -238,6 +257,61 @@ final class GitHubSync {
 
     private GitHubSync(Config config) {
         this.config = config;
+    }
+
+    private CategorySync planCategories(Context context, SharedPreferences prefs, String branch,
+        Remote remote) throws Exception {
+        String key = CATEGORY_BASELINE + config.repository + "|" + branch + "|" + config.folder;
+        Map<String, String> defaults = ExerciseCategories.defaults(context);
+        Map<String, String> local = ExerciseCategories.read(prefs, ExerciseCategories.PREF_KEY, defaults);
+        String content = ExerciseCategories.json(local);
+        String sha = blobId(content);
+        if (remote == null) {
+            return new CategorySync(key, defaults, local, local,
+                new Change(ExerciseCategories.FILE_NAME, content, sha), "");
+        }
+        if (!remote.regularFile) {
+            return new CategorySync(key, defaults, local, null, null,
+                "GitHub 上的 " + ExerciseCategories.FILE_NAME + " 与已有目录或特殊文件重名");
+        }
+        if (sha.equals(remote.sha)) return new CategorySync(key, defaults, local, local, null, "");
+
+        Map<String, String> baseline = ExerciseCategories.read(prefs, key, defaults);
+        JSONObject blob = get("/git/blobs/" + remote.sha);
+        Map<String, String> remoteCategories;
+        try {
+            if (!"base64".equals(blob.optString("encoding"))) {
+                throw new IllegalArgumentException("无法读取 GitHub 上的动作分类文件");
+            }
+            byte[] bytes = Base64.decode(blob.getString("content"), Base64.DEFAULT);
+            remoteCategories = ExerciseCategories.parse(new String(bytes, StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException | org.json.JSONException ex) {
+            return new CategorySync(key, defaults, local, null, null,
+                "GitHub 上的动作分类文件格式有误");
+        }
+
+        Set<String> conflicts = new TreeSet<>();
+        Map<String, String> merged = ExerciseCategories.merge(baseline, local, remoteCategories, conflicts);
+        if (!conflicts.isEmpty()) {
+            return new CategorySync(key, defaults, local, null, null,
+                "动作分类冲突（" + conflicts.size() + " 项）：" + conflicts.iterator().next());
+        }
+        Change upload = null;
+        if (!merged.equals(remoteCategories)) {
+            content = ExerciseCategories.json(merged);
+            upload = new Change(ExerciseCategories.FILE_NAME, content, blobId(content));
+        }
+        return new CategorySync(key, defaults, local, merged, upload, "");
+    }
+
+    private static void checkTarget(SharedPreferences prefs, String directory, Config config) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new IOException("同步已暂停");
+        if (!directory.equals(prefs.getString("directory", ""))
+            || !config.repository.equals(prefs.getString("github_repo", ""))
+            || !config.branch.equals(prefs.getString("github_branch", ""))
+            || !config.folder.equals(prefs.getString("github_folder", ""))) {
+            throw new IllegalArgumentException("同步设置已变更，请重新同步");
+        }
     }
 
     private String filePath(String filename) {
@@ -271,9 +345,11 @@ final class GitHubSync {
         Map<String, Remote> files = new LinkedHashMap<>();
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.getJSONObject(i);
-            if (!"blob".equals(item.getString("type"))) continue;
-            boolean file = "100644".equals(item.getString("mode")) || "100755".equals(item.getString("mode"));
-            files.put(item.getString("path"), new Remote(item.getString("sha"), file));
+            String path = item.getString("path");
+            boolean blob = "blob".equals(item.getString("type"));
+            if (!blob && !ExerciseCategories.FILE_NAME.equals(path)) continue;
+            boolean file = blob && ("100644".equals(item.getString("mode")) || "100755".equals(item.getString("mode")));
+            files.put(path, new Remote(item.getString("sha"), file));
         }
         return files;
     }
