@@ -98,6 +98,10 @@ public final class MainActivity extends Activity {
                 message("动作分类读取失败：" + errorMessage(ex));
             }
         }
+        if (key != null && key.startsWith(ExerciseOrder.PREF_PREFIX)) {
+            if (page == Page.EXERCISES && exerciseManager != null) exerciseManager.renderList();
+            if (exercisePicker != null) exercisePicker.renderList();
+        }
     };
 
     @Override protected void attachBaseContext(Context base) {
@@ -1121,6 +1125,7 @@ public final class MainActivity extends Activity {
     private Set<String> exerciseNames() {
         Set<String> names = new TreeSet<>(state.exercises);
         names.addAll(state.exerciseCategories.keySet());
+        names.addAll(ExerciseOrder.read(state.prefs, ""));
         for (Training.Template template : state.templates.values()) names.addAll(template.exercises);
         return names;
     }
@@ -1235,15 +1240,17 @@ public final class MainActivity extends Activity {
             dialog().setTitle("移动「" + item + "」到").setSingleChoiceItems(positions, current, (d, index) -> {
                 d.dismiss();
                 if (index == current) return;
-                if (!names.equals(orderedNames())) {
-                    message("分类中的动作已更新，请重新排序");
-                    return;
-                }
-                names.remove(current);
-                names.add(index, item);
                 try {
-                    state.saveExerciseOrder(category, names);
-                    renderList();
+                    synchronized (ExerciseOrder.class) {
+                        if (!names.equals(orderedNames())) {
+                            message("分类中的动作已更新，请重新排序");
+                            return;
+                        }
+                        names.remove(current);
+                        names.add(index, item);
+                        ExerciseOrder.save(state.prefs, category, names);
+                    }
+                    SyncJob.schedule(MainActivity.this);
                     message("已移到第 " + (index + 1) + " 位");
                 } catch (IOException ex) {
                     message(errorMessage(ex));

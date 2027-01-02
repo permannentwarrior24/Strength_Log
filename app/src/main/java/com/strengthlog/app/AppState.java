@@ -23,7 +23,6 @@ import java.util.Set;
 import java.util.UUID;
 
 final class AppState {
-    private static final String EXERCISE_ORDER = "exercise_order:";
     final SharedPreferences prefs;
     final Set<String> exercises = new LinkedHashSet<>();
     final Map<UUID, Training.Template> templates = new LinkedHashMap<>();
@@ -101,44 +100,32 @@ final class AppState {
         SharedPreferences.Editor edit = prefs.edit()
             .putString("exercises", list.toString()).putString("templates", saved.toString());
         if (categories != null) edit.putString(ExerciseCategories.PREF_KEY, ExerciseCategories.json(categories));
-        if (before != null) {
-            String oldCategory = exerciseCategories.getOrDefault(before, "");
-            List<String> order = readExerciseOrder(oldCategory);
-            int index = order.indexOf(before);
-            if (index >= 0) {
-                if (oldCategory.equals(categories.get(name))) order.set(index, name);
-                else order.remove(index);
-                edit.putString(EXERCISE_ORDER + oldCategory, new JSONArray(order).toString());
+        synchronized (ExerciseOrder.class) {
+            if (before != null) {
+                String oldCategory = exerciseCategories.getOrDefault(before, "");
+                boolean sameCategory = oldCategory.equals(categories.get(name));
+                if (!sameCategory || !before.equals(name)) {
+                    List<String> order = ExerciseOrder.read(prefs, oldCategory);
+                    int index = order.indexOf(before);
+                    if (index >= 0) {
+                        if (sameCategory && !order.contains(name)) order.set(index, name);
+                        else order.remove(index);
+                        ExerciseOrder.put(edit, oldCategory, order);
+                    }
+                }
             }
-        }
-        if (!edit.commit()) {
-            throw new IOException("无法保存动作和模板");
+            if (!edit.commit()) {
+                throw new IOException("无法保存动作和模板");
+            }
         }
         if (categories != null) exerciseCategories = categories;
     }
 
     List<String> orderedExercises(String category, List<String> names) {
-        Set<String> ordered = new LinkedHashSet<>(readExerciseOrder(category));
+        Set<String> ordered = new LinkedHashSet<>(ExerciseOrder.read(prefs, category));
         ordered.retainAll(names);
         ordered.addAll(names);
         return new ArrayList<>(ordered);
-    }
-
-    void saveExerciseOrder(String category, List<String> names) throws IOException {
-        if (!prefs.edit().putString(EXERCISE_ORDER + category, new JSONArray(names).toString()).commit()) {
-            throw new IOException("无法保存动作顺序");
-        }
-    }
-
-    private List<String> readExerciseOrder(String category) {
-        try {
-            JSONArray saved = new JSONArray(prefs.getString(EXERCISE_ORDER + category, "[]"));
-            List<String> names = new ArrayList<>();
-            for (int i = 0; i < saved.length(); i++) names.add(saved.getString(i));
-            return names;
-        } catch (JSONException ex) {
-            return new ArrayList<>();
-        }
     }
 
     Draft readDraft() throws IOException, JSONException {

@@ -65,15 +65,15 @@ final class ExerciseCategories {
         return new JSONObject(new TreeMap<>(categories)).toString(2) + "\n";
     }
 
-    static Map<String, String> merge(Map<String, String> baseline, Map<String, String> local,
-        Map<String, String> remote, Set<String> conflicts) {
-        Map<String, String> merged = new TreeMap<>(remote);
+    static <T> Map<String, T> merge(Map<String, T> baseline, Map<String, T> local,
+        Map<String, T> remote, Set<String> conflicts) {
+        Map<String, T> merged = new TreeMap<>(remote);
         Set<String> names = new TreeSet<>(baseline.keySet());
         names.addAll(local.keySet());
         for (String name : names) {
-            String before = baseline.get(name);
-            String ours = local.get(name);
-            String theirs = remote.get(name);
+            T before = baseline.get(name);
+            T ours = local.get(name);
+            T theirs = remote.get(name);
             if (Objects.equals(ours, before) || Objects.equals(ours, theirs)) continue;
             if (!Objects.equals(theirs, before)) {
                 conflicts.add(name);

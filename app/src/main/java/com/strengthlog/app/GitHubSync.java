@@ -31,6 +31,7 @@ final class GitHubSync {
     private static final String TOMBSTONES = "github_deletions:";
     private static final String BASELINE = "github_baseline:";
     private static final String CATEGORY_BASELINE = "github_category_baseline:";
+    private static final String ORDER_BASELINE = "github_order_baseline:";
     private static final int MAX_BATCH_BYTES = 2 * 1024 * 1024;
     private static final Object SYNC_LOCK = new Object();
     private static final Object DELETION_LOCK = new Object();
@@ -91,6 +92,12 @@ final class GitHubSync {
             ExerciseCategories.finishSync(prefs, baselineKey, defaults, local, merged);
         }
     }
+    private record OrderSync(String baselineKey, Map<String, List<String>> local,
+        Map<String, List<String>> merged, Change upload, String issue) {
+        void finish(SharedPreferences prefs) throws Exception {
+            ExerciseOrder.finishSync(prefs, baselineKey, local, merged);
+        }
+    }
 
     static void recordDeletion(Context context, Uri tree, Library.Entry entry) throws Exception {
         SharedPreferences prefs = AppState.preferences(context);
@@ -139,6 +146,13 @@ final class GitHubSync {
             } else if (categories.issue.isEmpty()) {
                 checkTarget(prefs, directory, config);
                 categories.finish(prefs);
+            }
+            OrderSync order = api.planOrder(prefs, branch, remoteFiles.get(ExerciseOrder.FILE_NAME));
+            if (order.upload != null) {
+                pending.add(order.upload);
+            } else if (order.issue.isEmpty()) {
+                checkTarget(prefs, directory, config);
+                order.finish(prefs);
             }
 
             List<String> legacyBaseline = new ArrayList<>();
@@ -217,8 +231,10 @@ final class GitHubSync {
                 tree = api.call("POST", "/git/trees",
                     new JSONObject().put("base_tree", tree).put("tree", changes)).getString("sha");
                 String message = "同步 Strength Log 训练记录";
-                if (pending.get(count).name.equals(ExerciseCategories.FILE_NAME)) {
-                    message = end == count + 1 ? "同步 Strength Log 动作分类" : "同步 Strength Log 动作分类和训练记录";
+                String first = pending.get(count).name;
+                if (first.equals(ExerciseCategories.FILE_NAME) || first.equals(ExerciseOrder.FILE_NAME)) {
+                    message = "同步 Strength Log 动作设置";
+                    if (!pending.get(end - 1).name.endsWith(".json")) message += "和训练记录";
                 }
                 String commit = api.call("POST", "/git/commits", new JSONObject()
                     .put("message", message)
@@ -231,6 +247,8 @@ final class GitHubSync {
                     Change change = pending.get(count);
                     if (change.name.equals(ExerciseCategories.FILE_NAME)) {
                         categories.finish(prefs);
+                    } else if (change.name.equals(ExerciseOrder.FILE_NAME)) {
+                        order.finish(prefs);
                     } else if (change.sha == null) {
                         baseline.remove(change.name);
                         completedDeletions.add(change.name);
@@ -242,13 +260,15 @@ final class GitHubSync {
 
             String result = "已是最新";
             if (count > 0) result = "已同步 " + count + " 个文件";
-            else if (!categories.issue.isEmpty() || !conflicts.isEmpty()) result = "同步检查完成";
+            else if (!categories.issue.isEmpty() || !order.issue.isEmpty() || !conflicts.isEmpty()) result = "同步检查完成";
             if (!conflicts.isEmpty()) {
                 result += "。有 " + conflicts.size() + " 个同名文件或远端改动待处理：" + conflicts.iterator().next();
             }
             if (!scan.errors.isEmpty()) result += "。跳过 " + scan.errors.size() + " 个无法读取的文件";
             if (!categories.issue.isEmpty()) result += "。" + categories.issue;
             else if (!categories.local.equals(categories.merged)) result += "。已更新本地动作分类";
+            if (!order.issue.isEmpty()) result += "。" + order.issue;
+            else if (!order.local.equals(order.merged)) result += "。已更新本地动作顺序";
             return result;
         }
     }
@@ -277,14 +297,9 @@ final class GitHubSync {
         if (sha.equals(remote.sha)) return new CategorySync(key, defaults, local, local, null, "");
 
         Map<String, String> baseline = ExerciseCategories.read(prefs, key, defaults);
-        JSONObject blob = get("/git/blobs/" + remote.sha);
         Map<String, String> remoteCategories;
         try {
-            if (!"base64".equals(blob.optString("encoding"))) {
-                throw new IllegalArgumentException("无法读取 GitHub 上的动作分类文件");
-            }
-            byte[] bytes = Base64.decode(blob.getString("content"), Base64.DEFAULT);
-            remoteCategories = ExerciseCategories.parse(new String(bytes, StandardCharsets.UTF_8));
+            remoteCategories = ExerciseCategories.parse(readBlob(remote));
         } catch (IllegalArgumentException | org.json.JSONException ex) {
             return new CategorySync(key, defaults, local, null, null,
                 "GitHub 上的动作分类文件格式有误");
@@ -302,6 +317,50 @@ final class GitHubSync {
             upload = new Change(ExerciseCategories.FILE_NAME, content, blobId(content));
         }
         return new CategorySync(key, defaults, local, merged, upload, "");
+    }
+
+    private OrderSync planOrder(SharedPreferences prefs, String branch, Remote remote) throws Exception {
+        String key = ORDER_BASELINE + config.repository + "|" + branch + "|" + config.folder;
+        Map<String, List<String>> local = ExerciseOrder.read(prefs);
+        String content = ExerciseOrder.json(local);
+        String sha = blobId(content);
+        if (remote == null) {
+            Change upload = local.isEmpty() ? null : new Change(ExerciseOrder.FILE_NAME, content, sha);
+            return new OrderSync(key, local, local, upload, "");
+        }
+        if (!remote.regularFile) {
+            return new OrderSync(key, local, null, null,
+                "GitHub 上的 " + ExerciseOrder.FILE_NAME + " 与已有目录或特殊文件重名");
+        }
+        if (sha.equals(remote.sha)) return new OrderSync(key, local, local, null, "");
+
+        Map<String, List<String>> remoteOrder;
+        try {
+            remoteOrder = ExerciseOrder.parse(readBlob(remote));
+        } catch (IllegalArgumentException | org.json.JSONException ex) {
+            return new OrderSync(key, local, null, null, "GitHub 上的动作顺序文件格式有误");
+        }
+        Map<String, List<String>> baseline = ExerciseOrder.parse(prefs.getString(key, "{}"));
+        Set<String> conflicts = new TreeSet<>();
+        Map<String, List<String>> merged = ExerciseCategories.merge(baseline, local, remoteOrder, conflicts);
+        if (!conflicts.isEmpty()) {
+            String category = conflicts.iterator().next();
+            if (category.isEmpty()) category = ExerciseCategories.UNCATEGORIZED;
+            return new OrderSync(key, local, null, null,
+                "动作顺序冲突（" + conflicts.size() + " 个分类）：" + category);
+        }
+        Change upload = null;
+        if (!merged.equals(remoteOrder)) {
+            content = ExerciseOrder.json(merged);
+            upload = new Change(ExerciseOrder.FILE_NAME, content, blobId(content));
+        }
+        return new OrderSync(key, local, merged, upload, "");
+    }
+
+    private String readBlob(Remote remote) throws Exception {
+        JSONObject blob = get("/git/blobs/" + remote.sha);
+        if (!"base64".equals(blob.optString("encoding"))) throw new IllegalArgumentException("不支持的文件编码");
+        return new String(Base64.decode(blob.getString("content"), Base64.DEFAULT), StandardCharsets.UTF_8);
     }
 
     private static void checkTarget(SharedPreferences prefs, String directory, Config config) throws IOException {
@@ -347,7 +406,7 @@ final class GitHubSync {
             JSONObject item = items.getJSONObject(i);
             String path = item.getString("path");
             boolean blob = "blob".equals(item.getString("type"));
-            if (!blob && !ExerciseCategories.FILE_NAME.equals(path)) continue;
+            if (!blob && !ExerciseCategories.FILE_NAME.equals(path) && !ExerciseOrder.FILE_NAME.equals(path)) continue;
             boolean file = blob && ("100644".equals(item.getString("mode")) || "100755".equals(item.getString("mode")));
             files.put(path, new Remote(item.getString("sha"), file));
         }
