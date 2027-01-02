@@ -14,13 +14,16 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 final class AppState {
+    private static final String EXERCISE_ORDER = "exercise_order:";
     final SharedPreferences prefs;
     final Set<String> exercises = new LinkedHashSet<>();
     final Map<UUID, Training.Template> templates = new LinkedHashMap<>();
@@ -83,14 +86,14 @@ final class AppState {
     }
 
     void persistCatalog() throws JSONException, IOException {
-        persistCatalog(null);
+        persistCatalog(null, null, null);
     }
 
     void loadExerciseCategories() throws JSONException {
         exerciseCategories = ExerciseCategories.read(prefs, ExerciseCategories.PREF_KEY, defaultExerciseCategories);
     }
 
-    void persistCatalog(Map<String, String> categories) throws JSONException, IOException {
+    void persistCatalog(Map<String, String> categories, String before, String name) throws JSONException, IOException {
         JSONArray list = new JSONArray();
         for (String exercise : exercises) list.put(exercise);
         JSONArray saved = new JSONArray();
@@ -98,10 +101,44 @@ final class AppState {
         SharedPreferences.Editor edit = prefs.edit()
             .putString("exercises", list.toString()).putString("templates", saved.toString());
         if (categories != null) edit.putString(ExerciseCategories.PREF_KEY, ExerciseCategories.json(categories));
+        if (before != null) {
+            String oldCategory = exerciseCategories.getOrDefault(before, "");
+            List<String> order = readExerciseOrder(oldCategory);
+            int index = order.indexOf(before);
+            if (index >= 0) {
+                if (oldCategory.equals(categories.get(name))) order.set(index, name);
+                else order.remove(index);
+                edit.putString(EXERCISE_ORDER + oldCategory, new JSONArray(order).toString());
+            }
+        }
         if (!edit.commit()) {
             throw new IOException("无法保存动作和模板");
         }
         if (categories != null) exerciseCategories = categories;
+    }
+
+    List<String> orderedExercises(String category, List<String> names) {
+        Set<String> ordered = new LinkedHashSet<>(readExerciseOrder(category));
+        ordered.retainAll(names);
+        ordered.addAll(names);
+        return new ArrayList<>(ordered);
+    }
+
+    void saveExerciseOrder(String category, List<String> names) throws IOException {
+        if (!prefs.edit().putString(EXERCISE_ORDER + category, new JSONArray(names).toString()).commit()) {
+            throw new IOException("无法保存动作顺序");
+        }
+    }
+
+    private List<String> readExerciseOrder(String category) {
+        try {
+            JSONArray saved = new JSONArray(prefs.getString(EXERCISE_ORDER + category, "[]"));
+            List<String> names = new ArrayList<>();
+            for (int i = 0; i < saved.length(); i++) names.add(saved.getString(i));
+            return names;
+        } catch (JSONException ex) {
+            return new ArrayList<>();
+        }
     }
 
     Draft readDraft() throws IOException, JSONException {

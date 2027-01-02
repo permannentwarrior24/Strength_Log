@@ -413,9 +413,7 @@ public final class MainActivity extends Activity {
         } else if (!scanError.isEmpty() || scan.filenames.contains(date + ".md")) {
             dialog().setTitle(title).setMessage(scanError.isEmpty() ? "当天的训练文件无法读取。" : scanError)
                 .setPositiveButton("关闭", null).show();
-        } else if (busy && !Objects.equals(scannedTree, state.tree())) {
-            message("正在读取训练记录，请稍后再试");
-        } else {
+        } else if (!waitingForHistory()) {
             dialog().setTitle(title).setMessage("当天没有训练记录。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("新增训练记录", (d, w) -> newWorkout(null, date)).show();
@@ -553,6 +551,7 @@ public final class MainActivity extends Activity {
             });
             return;
         }
+        if (template != null && waitingForHistory()) return;
         Training.Workout workout = new Training.Workout(date);
         if (template != null) {
             workout.category = template.category;
@@ -645,15 +644,7 @@ public final class MainActivity extends Activity {
         if (workout.movements.isEmpty()) {
             ui.add(body, ui.text("添加一个动作后即可记录重量和次数。", 14, ui.secondary, false), 3);
         }
-        ui.add(body, secondary("+ 添加动作", () -> pickExercise(exercise -> {
-            if (workout.movements.stream().anyMatch(item -> item.name.equals(exercise))) {
-                message("这个动作已在本次训练中，可以继续添加训练组");
-                return;
-            }
-            Training.Movement movement = newMovement(exercise, workout.date);
-            workout.movements.add(movement);
-            refreshEditor();
-        })), 12);
+        ui.add(body, secondary("+ 添加动作", () -> addMovement(workout)), 12);
         section("感受与备注", 22);
         EditText notes = ui.field("记录训练感受、下次注意事项…", workout.notes, MULTILINE, true);
         notes.setContentDescription("感受与备注");
@@ -672,14 +663,33 @@ public final class MainActivity extends Activity {
         ui.weight(actions, primary("保存训练", this::saveWorkout), 8);
     }
 
+    private void addMovement(Training.Workout workout) {
+        if (waitingForHistory()) return;
+        pickExercise(exercise -> {
+            if (workout.movements.stream().anyMatch(item -> item.name.equals(exercise))) {
+                message("这个动作已在本次训练中，可以继续添加训练组");
+                return;
+            }
+            workout.movements.add(newMovement(exercise, workout.date));
+            refreshEditor();
+        });
+    }
+
+    private boolean waitingForHistory() {
+        if (!busy || Objects.equals(scannedTree, state.tree())) return false;
+        message("正在读取训练记录，请稍后再试");
+        return true;
+    }
+
     private Training.Movement newMovement(String name, LocalDate date) {
         Training.Movement movement = new Training.Movement(name);
         Training.Movement last = previous(name, date);
+        if (last != null) {
+            for (Training.Set set : last.sets) movement.sets.add(set.copy());
+            return movement;
+        }
         Training.Set initial = new Training.Set();
-        if (last != null && !last.sets.isEmpty()) {
-            Training.Set previous = last.sets.get(0);
-            initial.mode = previous.mode == Training.Mode.UNKNOWN ? Training.Mode.BODY : previous.mode;
-        } else if (name.contains("自重") || name.equals("引体向上") || name.endsWith("俯卧撑")) {
+        if (name.contains("自重") || name.equals("引体向上") || name.endsWith("俯卧撑")) {
             initial.mode = Training.Mode.BODY;
         }
         movement.sets.add(initial);
@@ -697,14 +707,6 @@ public final class MainActivity extends Activity {
         delete.setContentDescription("移除动作 " + movement.name);
         ui.width(title, delete, 56);
         ui.add(card, title, 0);
-
-        Training.Movement last = previous(movement.name, workout.date);
-        if (last != null && !last.sets.isEmpty()) {
-            List<String> summary = new ArrayList<>();
-            for (Training.Set set : last.sets) summary.add(describeSet(set));
-            ui.add(card, ui.text("上次 " + last.sets.size() + " 组  ·  " + String.join("，", summary),
-                13, ui.secondary, false), 3);
-        }
 
         for (int i = 0; i < movement.sets.size(); i++) {
             ui.add(card, setRow(movement, movement.sets.get(i), i + 1), 8);
@@ -1212,24 +1214,70 @@ public final class MainActivity extends Activity {
             if (list.getParent() instanceof ScrollView results) results.scrollTo(0, 0);
         }
 
+        private List<String> orderedNames() {
+            List<String> names = new ArrayList<>(exerciseNames());
+            if (selected.equals(ExerciseCategories.ALL)) return names;
+            String category = category();
+            names.removeIf(name -> !category.equals(state.exerciseCategories.getOrDefault(name, "")));
+            return state.orderedExercises(category, names);
+        }
+
+        private void reorder(String item) {
+            List<String> names = orderedNames();
+            int current = names.indexOf(item);
+            if (current < 0 || names.size() < 2) return;
+            if (getCurrentFocus() instanceof EditText) hideKeyboard();
+            String category = category();
+            String[] positions = new String[names.size()];
+            for (int i = 0; i < positions.length; i++) {
+                positions[i] = "第 " + (i + 1) + " 位  ·  " + names.get(i);
+            }
+            dialog().setTitle("移动「" + item + "」到").setSingleChoiceItems(positions, current, (d, index) -> {
+                d.dismiss();
+                if (index == current) return;
+                if (!names.equals(orderedNames())) {
+                    message("分类中的动作已更新，请重新排序");
+                    return;
+                }
+                names.remove(current);
+                names.add(index, item);
+                try {
+                    state.saveExerciseOrder(category, names);
+                    renderList();
+                    message("已移到第 " + (index + 1) + " 位");
+                } catch (IOException ex) {
+                    message(errorMessage(ex));
+                }
+            }).setNegativeButton("取消", null).show();
+        }
+
         private void renderList() {
             String term = filter.getText().toString().trim().toLowerCase(Locale.ROOT);
+            List<String> names = orderedNames();
+            boolean canReorder = manage && !selected.equals(ExerciseCategories.ALL) && names.size() > 1;
             list.removeAllViews();
-            for (String item : exerciseNames()) {
-                String category = state.exerciseCategories.getOrDefault(item, "");
-                String label = category.isEmpty() ? ExerciseCategories.UNCATEGORIZED : category;
-                if (!selected.equals(ExerciseCategories.ALL) && !selected.equals(label)) continue;
+            for (String item : names) {
                 if (!item.toLowerCase(Locale.ROOT).contains(term)) continue;
                 if (manage) {
+                    String category = state.exerciseCategories.getOrDefault(item, "");
+                    String label = category.isEmpty() ? ExerciseCategories.UNCATEGORIZED : category;
                     LinearLayout card = ui.card();
                     LinearLayout row = ui.row();
                     LinearLayout details = ui.column();
                     ui.add(details, ui.text(item, 17, ui.text, true), 0);
                     ui.add(details, ui.text(label, 13, ui.secondary, false), 4);
                     ui.weight(row, details, 0);
+                    if (canReorder) {
+                        TextView sort = ui.button("排序", ui.surface, ui.accent, () -> reorder(item));
+                        sort.setContentDescription("调整动作顺序 " + item);
+                        ui.width(row, sort, 56);
+                    }
                     TextView edit = ui.button("编辑", ui.surface, ui.accent, () -> select.accept(item));
                     edit.setContentDescription("编辑动作 " + item);
-                    ui.width(row, edit, 56);
+                    LinearLayout.LayoutParams editSize = new LinearLayout.LayoutParams(
+                        ui.dp(56), ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (canReorder) editSize.leftMargin = ui.dp(6);
+                    row.addView(edit, editSize);
                     ui.add(card, row, 0);
                     ui.add(list, card, 9);
                 } else {
@@ -1339,7 +1387,7 @@ public final class MainActivity extends Activity {
                     renameApplied = true;
                 }
                 categories.put(name, category);
-                state.persistCatalog(categories);
+                state.persistCatalog(categories, before, name);
             } catch (Exception ex) {
                 if (renameApplied) {
                     if (wasInCatalog) state.exercises.add(before);
